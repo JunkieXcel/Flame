@@ -23,7 +23,7 @@ namespace patch::unity_bridge {
     // v29-30 (2026-11-21, one feature; v29 was a test build without the offset): creatures' two tilt angles and
     // draw offset, Creature 76 -> 88 bytes
     // v31 (2026-11-23): the Keeper hand pointer (picture set, frame, slot, mouse position), Header 288 -> 328 bytes
-    constexpr uint32_t c_version = 32;
+    constexpr uint32_t c_version = 33;
 
     // fixed places in the block after the header
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
@@ -204,7 +204,10 @@ namespace patch::unity_bridge {
         // DK2 draws only the top thing under the hand (CDefaultPlayerInterface::sub_40D670). Valid when handValid == 1
         uint32_t handThingsCount;  // things in the hand, 0 = empty
         uint16_t handTopTag;  // tag of the top (last picked up) thing, 0 = none
-        uint16_t pad4;
+        // v33: 1 if DK2 drew the top thing under the hand since the previous frame was written (its one call to
+        // sub_40D670, in sub_40CAE0 at 0x40CBCA, is redirected through a counter). DK2 skips it over diggable walls,
+        // some things under the hand, etc. (sub_40CAE0's conditions). 0 also when the redirect could not be installed
+        uint16_t handTopDrawn;
     };
 
     // Tile::light: the one steady light the engine gives a tile (CBridge::sub_441CD0, a temporary
@@ -478,7 +481,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, drawerMouseY) == 324);
     static_assert(offsetof(Header, handThingsCount) == 328);
     static_assert(offsetof(Header, handTopTag) == 332);
-    static_assert(offsetof(Header, pad4) == 334);
+    static_assert(offsetof(Header, handTopDrawn) == 334);
     static_assert(sizeof(Header) == 336);
     static_assert(offsetof(Creature, lastPos) == 12);
     static_assert(offsetof(Creature, tagId) == 24);
@@ -564,6 +567,10 @@ namespace patch::unity_bridge {
 
     // called once per frame from engine_drawScene. does nothing unless flame:unity-bridge is set
     void write_frame();
+
+    // called once at startup (flame_main): redirects DK2's call that draws the thing in the hand through a counter
+    // (Header::handTopDrawn). does nothing unless flame:unity-bridge is set
+    void init();
 
 }
 

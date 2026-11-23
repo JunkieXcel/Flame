@@ -60,6 +60,38 @@ namespace {
     std::vector<patch::unity_bridge::TileBend> g_bend;
     int g_bendWidth = 0;
     int g_bendHeight = 0;
+
+    // v33: DK2 draws the thing in the hand with CDefaultPlayerInterface::sub_40D670(x, y), called once, from
+    // sub_40CAE0 at 0x40CBCA, only when its conditions hold (Research\Keeper-Hand.md). That call is redirected
+    // through handDrawHook, which counts and then calls the original unchanged
+    const uintptr_t c_handDrawSite = 0x40CBCA;
+    const uintptr_t c_handDrawOriginal = 0x40D670;
+    typedef dk2::CTag *(__thiscall *HandDrawFn)(void *self, int x, int y);
+    uint32_t g_handDrawCalls = 0;  // since the last frame was written
+
+    // __fastcall: ecx = this, edx unused, x and y on the stack, cleaned by the callee like the original's ret 8
+    dk2::CTag *__fastcall handDrawHook(void *self, void *, int x, int y) {
+        g_handDrawCalls++;
+        return ((HandDrawFn) c_handDrawOriginal)(self, x, y);
+    }
+
+    // points one E8 call at hook, if it still calls target (as the diag branches do)
+    bool redirectCall(uintptr_t site, uintptr_t target, void *hook) {
+        uint8_t *p = (uint8_t *) site;
+        if (p[0] != 0xE8 || (uintptr_t) (site + 5 + *(int32_t *) (p + 1)) != target) {
+            patch::log::err("unity-bridge: call site %08X not as expected, left alone", (unsigned) site);
+            return false;
+        }
+        DWORD old;
+        if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) {
+            patch::log::err("unity-bridge: VirtualProtect failed %d", GetLastError());
+            return false;
+        }
+        *(int32_t *) (p + 1) = (int32_t) ((uintptr_t) hook - (site + 5));
+        VirtualProtect(p, 5, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), p, 5);
+        return true;
+    }
     bool g_bendDirty = false;  // g_bend differs from the block
 
     // the tile's steady light, decided the way CBridge::sub_441CD0 does
@@ -751,7 +783,8 @@ void patch::unity_bridge::write_frame() {
     h.handValid = player ? 1 : 0;
     h.handThingsCount = 0;
     h.handTopTag = 0;
-    h.pad4 = 0;
+    h.handTopDrawn = (player && g_handDrawCalls != 0) ? 1 : 0;
+    g_handDrawCalls = 0;
     if (player) {
         dk2::ObjUnderHand &hand = player->_underHand;
         h.handX = (int32_t) hand.x;
@@ -793,4 +826,10 @@ void patch::unity_bridge::write_frame() {
     }
 
     h.sequence.store(seq + 2, std::memory_order_release);  // even: done, publishes the writes above
+}
+
+void patch::unity_bridge::init() {
+    if (!*o_unityBridge) return;
+    if (redirectCall(c_handDrawSite, c_handDrawOriginal, (void *) &handDrawHook))
+        patch::log::dbg("unity-bridge: counting DK2's hand-thing draws");
 }

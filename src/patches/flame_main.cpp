@@ -27,6 +27,7 @@
 #endif
 #include "alternative_resources.h"
 #include "patches/protocol_dump.h"
+#include "patches/unity_bridge.h"
 #include "patches/welcome_window/welcome_window.h"
 #include "patches/wine_support.h"
 #include "dk2_functions.h"
@@ -127,6 +128,7 @@ void patch::flameInit(int argc, const char **argv) {
     patch::protocol_dump::init();
     patch::screen_resolution::init();
     patch::framerate_independent_water::init();
+    patch::unity_bridge::init();  // counts DK2's hand-thing draws for the bridge (only with flame:unity-bridge)
 
 #if __has_include(<dk2_research.h>)
     bug_hunter::init_keyWatcher();
