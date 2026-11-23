@@ -756,6 +756,28 @@ void patch::unity_bridge::write_frame() {
         h.handFineX = hand.x_if12;
         h.handFineY = hand.y_if12;
         h.handType = (uint32_t) hand.type;
+        // the same choice the game makes when it draws the hand (sub_40ACD0)
+        const dk2::DefaultPlayerInterfaceCursor &hover = player->ingameCursor;
+        const dk2::DefaultPlayerInterfaceCursor &spell = player->f12F6;
+        const dk2::DefaultPlayerInterfaceCursor &hold = player->f12DA;
+        const dk2::DefaultPlayerInterfaceCursor &chosen =
+                hover.currentCursorIdx != 0 ? hover : spell.currentCursorIdx != 0 ? spell : hold;
+        h.pointerSet = chosen.currentCursorIdx;
+        h.pointerFrame = chosen.dword_10;
+        h.pointerSlot = &chosen == &hover ? PS_Hover : &chosen == &spell ? PS_Spell : PS_Hold;
+        h.cursorHoverIdx = hover.currentCursorIdx;
+        h.cursorHoldIdx = hold.currentCursorIdx;
+        h.cursorSpellIdx = spell.currentCursorIdx;
+        // MyMouse_static_getPos returns (mouse object at MyInputManagerCb +0x64) + 0x10 without checking it
+        if (*(void *const *) ((const char *) &dk2::MyInputManagerCb_instance + 0x64)) {
+            const dk2::Pos2i *mouse = dk2::MyMouse_static_getPos();
+            h.mouseX = mouse->x;
+            h.mouseY = mouse->y;
+        }
+    }
+    if (dk2::CursorDrawer_initialized) {
+        h.drawerMouseX = dk2::CursorDrawer_instance.mousePos.x;
+        h.drawerMouseY = dk2::CursorDrawer_instance.mousePos.y;
     }
 
     h.sequence.store(seq + 2, std::memory_order_release);  // even: done, publishes the writes above

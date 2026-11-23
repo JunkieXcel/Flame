@@ -22,7 +22,8 @@ namespace patch::unity_bridge {
     // v28 (2026-11-21): each object's art slot (in the old Object pad2 byte, same size)
     // v29-30 (2026-11-21, one feature; v29 was a test build without the offset): creatures' two tilt angles and
     // draw offset, Creature 76 -> 88 bytes
-    constexpr uint32_t c_version = 30;
+    // v31 (2026-11-23): the Keeper hand pointer (picture set, frame, slot, mouse position), Header 288 -> 328 bytes
+    constexpr uint32_t c_version = 31;
 
     // fixed places in the block after the header
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
@@ -84,6 +85,14 @@ namespace patch::unity_bridge {
     enum CreaturesState : uint32_t {
         CS_Exported = 0,  // creaturesCount records: every CCreature and CDeadBody in the game's thing table
         CS_NotInLevel = 1,  // no level: creaturesCount = 0
+    };
+
+    // which of the game's three cursor slots the hand picture came from (Header::pointerSlot)
+    enum PointerSlot : uint32_t {
+        PS_None = 0,  // not in a level (handValid == 0)
+        PS_Hover = 1,  // ingameCursor: what the empty hand does over things (point, pickaxe, slap ...)
+        PS_Spell = 2,  // f12F6: a spell is selected
+        PS_Hold = 3,  // f12DA: the default hand, or what it holds (creatures, gold)
     };
 
     // why the TileBend table of this frame is what it is
@@ -172,6 +181,24 @@ namespace patch::unity_bridge {
         uint32_t creaturesCount;
         uint32_t creaturesState;  // CreaturesState of this frame
         uint32_t creaturesMismatch;  // things whose vtable and CThing::fE_type disagree (expected 0)
+        // v31: the Keeper hand pointer (read 2026-11-23, Research\Keeper-Hand.md). The game keeps three cursor slots
+        // (DefaultPlayerInterfaceCursor) in CDefaultPlayerInterface and draws (sub_40ACD0): the hover slot
+        // ingameCursor if its index != 0, else the spell slot f12F6 if != 0, else the holding slot f12DA.
+        // The index is a row of the game's cursor table at 0x68F638 (Point, SmallPoint, Idle, PickAxeHold ...);
+        // Unity keeps its own copy of that fixed table. Valid when handValid == 1
+        int32_t pointerSet;  // the chosen slot's index into the cursor table (0 = no picture)
+        int32_t pointerFrame;  // the chosen slot's animation frame (slot +0x10, set by sub_40AAE0)
+        uint32_t pointerSlot;  // PointerSlot: which slot was chosen
+        int32_t cursorHoverIdx;  // ingameCursor.currentCursorIdx (raw, for checking)
+        int32_t cursorHoldIdx;  // f12DA.currentCursorIdx
+        int32_t cursorSpellIdx;  // f12F6.currentCursorIdx
+        // the mouse in DK2 screen pixels, read whenever a frame is written. mouseX/Y: MyMouse_static_getPos (the
+        // position the game itself uses). drawerMouseX/Y: CursorDrawer::mousePos, kept for one comparison test
+        // (it read the screen centre while a mouse button was held)
+        int32_t mouseX;
+        int32_t mouseY;
+        int32_t drawerMouseX;
+        int32_t drawerMouseY;
     };
 
     // Tile::light: the one steady light the engine gives a tile (CBridge::sub_441CD0, a temporary
@@ -433,7 +460,17 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, creaturesCount) == 276);
     static_assert(offsetof(Header, creaturesState) == 280);
     static_assert(offsetof(Header, creaturesMismatch) == 284);
-    static_assert(sizeof(Header) == 288);
+    static_assert(offsetof(Header, pointerSet) == 288);
+    static_assert(offsetof(Header, pointerFrame) == 292);
+    static_assert(offsetof(Header, pointerSlot) == 296);
+    static_assert(offsetof(Header, cursorHoverIdx) == 300);
+    static_assert(offsetof(Header, cursorHoldIdx) == 304);
+    static_assert(offsetof(Header, cursorSpellIdx) == 308);
+    static_assert(offsetof(Header, mouseX) == 312);
+    static_assert(offsetof(Header, mouseY) == 316);
+    static_assert(offsetof(Header, drawerMouseX) == 320);
+    static_assert(offsetof(Header, drawerMouseY) == 324);
+    static_assert(sizeof(Header) == 328);
     static_assert(offsetof(Creature, lastPos) == 12);
     static_assert(offsetof(Creature, tagId) == 24);
     static_assert(offsetof(Creature, owner) == 26);
