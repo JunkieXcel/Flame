@@ -23,7 +23,7 @@ namespace patch::unity_bridge {
     // v29-30 (2026-11-21, one feature; v29 was a test build without the offset): creatures' two tilt angles and
     // draw offset, Creature 76 -> 88 bytes
     // v31 (2026-11-23): the Keeper hand pointer (picture set, frame, slot, mouse position), Header 288 -> 328 bytes
-    constexpr uint32_t c_version = 31;
+    constexpr uint32_t c_version = 32;
 
     // fixed places in the block after the header
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
@@ -199,6 +199,12 @@ namespace patch::unity_bridge {
         int32_t mouseY;
         int32_t drawerMouseX;
         int32_t drawerMouseY;
+        // v32: what the hand holds (read 2026-11-23, Research\Keeper-Hand.md). The player's own list (CPlayer
+        // fB2_thingsInHand, not the interface's queue of pending drops), read through the CWorld calls the game uses.
+        // DK2 draws only the top thing under the hand (CDefaultPlayerInterface::sub_40D670). Valid when handValid == 1
+        uint32_t handThingsCount;  // things in the hand, 0 = empty
+        uint16_t handTopTag;  // tag of the top (last picked up) thing, 0 = none
+        uint16_t pad4;
     };
 
     // Tile::light: the one steady light the engine gives a tile (CBridge::sub_441CD0, a temporary
@@ -470,7 +476,10 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, mouseY) == 316);
     static_assert(offsetof(Header, drawerMouseX) == 320);
     static_assert(offsetof(Header, drawerMouseY) == 324);
-    static_assert(sizeof(Header) == 328);
+    static_assert(offsetof(Header, handThingsCount) == 328);
+    static_assert(offsetof(Header, handTopTag) == 332);
+    static_assert(offsetof(Header, pad4) == 334);
+    static_assert(sizeof(Header) == 336);
     static_assert(offsetof(Creature, lastPos) == 12);
     static_assert(offsetof(Creature, tagId) == 24);
     static_assert(offsetof(Creature, owner) == 26);

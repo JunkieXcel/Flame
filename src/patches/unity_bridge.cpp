@@ -749,6 +749,9 @@ void patch::unity_bridge::write_frame() {
     h.tickPercent256 = dk2::CGameComponent_instance.gameSession.tickPercent256;
     dk2::CDefaultPlayerInterface *player = inLevel ? dk2::CGameComponent_instance.gameSession.pPlayer : nullptr;
     h.handValid = player ? 1 : 0;
+    h.handThingsCount = 0;
+    h.handTopTag = 0;
+    h.pad4 = 0;
     if (player) {
         dk2::ObjUnderHand &hand = player->_underHand;
         h.handX = (int32_t) hand.x;
@@ -768,6 +771,15 @@ void patch::unity_bridge::write_frame() {
         h.cursorHoverIdx = hover.currentCursorIdx;
         h.cursorHoldIdx = hold.currentCursorIdx;
         h.cursorSpellIdx = spell.currentCursorIdx;
+        // the hand list, the way sub_40D670 reads it before drawing the top thing
+        if (player->pCWorld && player->pCWorld->v_hasThingsInHand_5094B0(player->playerTagId)) {
+            int count = player->pCWorld->v_getNumThingsInPlayerHand_5094D0(player->playerTagId);
+            uint16_t top = 0;
+            if (count > 0 && player->pCWorld->v_getThingInPlayerHand_5094F0(player->playerTagId, count - 1, &top)) {
+                h.handThingsCount = (uint32_t) count;
+                h.handTopTag = top;
+            }
+        }
         // MyMouse_static_getPos returns (mouse object at MyInputManagerCb +0x64) + 0x10 without checking it
         if (*(void *const *) ((const char *) &dk2::MyInputManagerCb_instance + 0x64)) {
             const dk2::Pos2i *mouse = dk2::MyMouse_static_getPos();
