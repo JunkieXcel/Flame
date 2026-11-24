@@ -10,6 +10,10 @@
 #include <filesystem>
 #include <patches/logging.h>
 #include <tools/flame_config.h>
+#include <dk2/NameCfg.h>
+#include <dk2/sound/CSoundSystem.h>
+#include <dinput.h>
+#include <atomic>
 
 namespace fs = std::filesystem;
 
@@ -28,6 +32,13 @@ flame_config::define_flame_option<int> o_keepLastAutosavesSwitch(
     "Number of last autosaves to keep\n"
     "",
     3
+);
+
+flame_config::define_flame_option<bool> o_quicksaveKeys(
+    "flame:quicksave-keys", flame_config::OG_Config,
+    "F7 saves the level to QuickSave.SAV, F8 loads it (no question asked)\n"
+    "Refused in the main menu, in multiplayer and while a menu is open\n",
+    true
 );
 
 namespace {
@@ -194,9 +205,76 @@ namespace {
     uint32_t g_lastAutoSaveTime = 0;
     uint32_t g_enterMenuTime = 0;
     bool g_lastTickIsMenu = false;
+
+    // quicksave / quickload requests from the F7 / F8 keys (key handlers may run outside the game loop)
+    std::atomic<bool> g_quickSaveRequested = false;
+    std::atomic<bool> g_quickLoadRequested = false;
+    // the same key can arrive twice (DirectInput and the window message); ignore the echo
+    constexpr DWORD c_quickKeyRepeatMs = 500;
+    DWORD g_lastQuickKeyMs = 0;
+
+    void quickKeyPressed(bool isLoad) {
+        if (!*o_quicksaveKeys) return;
+        DWORD now = GetTickCount();
+        if (g_lastQuickKeyMs != 0 && now - g_lastQuickKeyMs < c_quickKeyRepeatMs) return;
+        g_lastQuickKeyMs = now;
+        if (isLoad) g_quickLoadRequested = true;
+        else g_quickSaveRequested = true;
+    }
+
+    void quickSavePath(char *out, size_t outSize) {
+        snprintf(out, outSize, "%sQuickSave.SAV", dk2::MyResources_instance.savesDir);
+    }
+
+    void doQuickSave() {
+        dk2::CDefaultPlayerInterface *defplif = &dk2::CDefaultPlayerInterface_instance;
+        quickSavePath(defplif->saveFilePath, sizeof(defplif->saveFilePath));
+        defplif->pCWorld->v_f28_saveToFile(defplif->saveFilePath);  // same call as the autosave; reports no result
+        patch::log::dbg("quicksave written: %s", defplif->saveFilePath);
+        // confirm with the Options-bank sound DK2 itself plays after loading a save (nameList[25]:
+        // bank OPTIONS, sound 0x341; see 00403E92). Quickload needs no sound of ours: DK2's load plays it
+        dk2::NameCfg &snd = dk2::nameList[25];
+        if (snd.f24 != 0 && dk2::g_MySound_ptr != nullptr)
+            dk2::g_MySound_ptr->v_fun_567810(0, snd.f24, snd.f28);
+        // refresh the Load Game list so QuickSave.SAV shows up there
+        dk2::DirFileList_instance1_saves_sav.reset();
+        dk2::DirFileList_instance1_saves_sav.collectFiles(dk2::MyResources_instance.savesDir, "*.sav", 1);
+    }
+
+    void doQuickLoad() {
+        char path[MAX_PATH];
+        quickSavePath(path, sizeof(path));
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+            patch::log::dbg("quickload: no quicksave yet (%s)", path);
+            return;
+        }
+        if (patch::autosave::isFrontEndSave(path)) return;
+        // exactly what DK2's own Load Game list does (0042A7D0): set the path and raise the
+        // load flag; CDefaultPlayerInterface::fun_4039A0 loads it on the next game tick
+        dk2::CDefaultPlayerInterface *defplif = &dk2::CDefaultPlayerInterface_instance;
+        strcpy(defplif->saveFilePath, path);
+        defplif->doLoadSave = 1;
+        patch::log::dbg("quickload requested: %s", path);
+    }
+}
+
+void patch::autosave::quick_onKeyboard(DIDEVICEOBJECTDATA *data) {  // if dinput is used
+    if ((data->dwData & 0x80) == 0) return;
+    if (data->dwOfs == DIK_F7) quickKeyPressed(false);
+    if (data->dwOfs == DIK_F8) quickKeyPressed(true);
+}
+
+void patch::autosave::quick_window_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) {
+    if (Msg != WM_KEYDOWN || (lParam & (1 << 30)) != 0) return;  // key down, not auto-repeat
+    if (wParam == VK_F7) quickKeyPressed(false);
+    if (wParam == VK_F8) quickKeyPressed(true);
 }
 
 void patch::autosave::Autosave_tick() {
+    // take any quick key request now; if a check below refuses it, it is dropped, not kept for later
+    bool quickSave = g_quickSaveRequested.exchange(false);
+    bool quickLoad = g_quickLoadRequested.exchange(false);
+
     if (dk2::MyResources_instance.gameCfg.useFe3d) return;  // front-end menu scene. saving it gives a corrupt FrontEnd3DLevel save
     if (dk2::MyResources_instance.gameCfg.useFe_playMode == 3) return;  // multiplayer
 
@@ -209,6 +287,11 @@ void patch::autosave::Autosave_tick() {
     }
     dk2::CDefaultPlayerInterface *defplif = &dk2::CDefaultPlayerInterface_instance;
     if (defplif->pCWorld == NULL) return;
+
+    if (!pGameSession->inMenu) {
+        if (quickSave) doQuickSave();
+        else if (quickLoad) doQuickLoad();
+    }
 
     if (pGameSession->inMenu) {
         if (!g_lastTickIsMenu) {
