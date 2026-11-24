@@ -6,6 +6,7 @@
 #include "dk2/MouseRgbDxAction.h"
 #include "patches/show_wireframe.h"
 #include "patches/widescreen_fov.h"
+#include "patches/gui/game/esc_options/btn_autosave.h"
 #include "dk2_functions.h"
 #include <tools/flame_config.h>
 
@@ -39,6 +40,7 @@ int dk2::MyDxKeyboard::processKeyboardData(int a2) {
         // hook::DIRECT_INPUT_KEYBOARD_DATA
         patch::show_wireframe::onKeyboard(i);
         patch::widescreen_fov::onKeyboard(i);
+        patch::autosave::quick_onKeyboard(i);
         ++i;
         result = a2 - 1;
     }
