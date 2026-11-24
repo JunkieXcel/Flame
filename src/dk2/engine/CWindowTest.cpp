@@ -17,6 +17,7 @@
 #include "patches/replace_mouse_dinput_to_user32.h"
 #include "patches/show_wireframe.h"
 #include "patches/widescreen_fov.h"
+#include "patches/gui/game/esc_options/btn_autosave.h"
 #include "patches/use_wheel_to_zoom.h"
 #include "patches/esc_goes_back.h"
 #include <tools/flame_config.h>
@@ -83,6 +84,7 @@ namespace dk2 {
         patch::fix_keyboard_state_on_alt_tab::window_proc(hWnd, Msg, wParam, lParam);
         patch::show_wireframe::window_proc(hWnd, Msg, wParam, lParam);
         patch::widescreen_fov::window_proc(hWnd, Msg, wParam, lParam);
+        patch::autosave::quick_window_proc(hWnd, Msg, wParam, lParam);
         patch::bring_to_foreground::window_proc(hWnd, Msg, wParam, lParam);
         if (!patch::fix_close_window::window_proc(hWnd, Msg, wParam, lParam)) return 0;
         switch(Msg) {
