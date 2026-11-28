@@ -9,10 +9,17 @@
 #include <dk2/gui/ButtonCfg.h>
 #include <dk2/gui/WindowCfg.h>
 #include "../game_layout.h"
+#include "patches/minimap_buttons.h"
 
 namespace {
     std::vector<dk2::ButtonCfg> buttons;
     std::unique_ptr<dk2::WindowCfg> window;
+
+    // the Query button is drawn first in this panel: place the corner buttons (flame:fix-minimap-buttons) before it
+    void __cdecl CButton_render_Query(dk2::CButton *btn, dk2::CDefaultPlayerInterface *plif) {
+        patch::minimap_buttons::update(btn, buttons.data(), plif);
+        dk2::CButton_render_4129E0(btn, plif);
+    }
 }
 
 dk2::WindowCfg *ActivePanel_Minimap_layout() {
@@ -20,7 +27,7 @@ dk2::WindowCfg *ActivePanel_Minimap_layout() {
 
     buttons.emplace_back() = {  // Query Tool
             BT_CClickButton, 1, 0, dk2::CButton_handleLeftClick_41A2B0, NULL, 0, 0, 0x00000000, 0x00000000, 0,
-            0, 0, 124, 120, 0, 0, 80, 80, 2149, NULL, dk2::CButton_render_4129E0, 0x0000001C, 32, 0x00000000, 0x00000000, 8
+            0, 0, 124, 120, 0, 0, 80, 80, 2149, NULL, CButton_render_Query, 0x0000001C, 32, 0x00000000, 0x00000000, 8
     };
     buttons.emplace_back() = {  // Sell
         BT_CClickButton, 255, 0, dk2::CButton_handleLeftClick_4163F0, NULL, 0, 0, 0x00000000, 0x000000FF, 2,
