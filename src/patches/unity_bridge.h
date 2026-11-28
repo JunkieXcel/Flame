@@ -27,7 +27,9 @@ namespace patch::unity_bridge {
     // Creature pad2 slots, same sizes
     // v35 (2026-11-28): the traps (Trap table)
     // v36 (2026-11-28): the doors (Door table after the traps), Header 348 -> 356 bytes
-    constexpr uint32_t c_version = 36;
+    // v37 (2026-11-28): the texture DK2 swaps in on each trap and door (blueprint blue/red), Trap pad slot (same
+    // size), Door 84 -> 88 bytes
+    constexpr uint32_t c_version = 37;
 
     // fixed places in the block after the header
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
@@ -458,7 +460,8 @@ namespace patch::unity_bridge {
         uint32_t typeFlags;  // MyTrapDataObj +0x88 (the type's flags: 0x20 copied to trapFlags 0x10, 0x200 above)
         uint8_t renderFlags;  // render info +0xAD (CTrap::tick: & 6 = the fire animation has ended)
         uint8_t renderFlags2;  // render info +0xAF (bit 0 tested by CTrap::fun_4AA050)
-        uint8_t pad[2];
+        uint8_t overrideTexture;  // v37: OverrideTexture
+        uint8_t pad;
     };
 
     // v36: one CDoor from the game's thing table (a CPhysicalThing like CTrap: doors don't move).
@@ -497,6 +500,18 @@ namespace patch::unity_bridge {
         int32_t doorLock;  // CDoor +0x111 (CDoor::tick compares it with 3)
         int32_t blueprint;  // CDoor +0x109: CDoor::init sets 1 (assumed: placed, waiting for its crate)
         uint32_t typeFlags;  // MyDoorDataObj +0x8B (0x40 = no open/close: the still model, slot 2)
+        uint8_t overrideTexture;  // v37: OverrideTexture
+        uint8_t pad[3];
+    };
+
+    // v37: the one texture DK2 draws every material of a trap or door with, when render info +0x4D & 0x02 is set
+    // (CRenderInfo::sub_4B4580; CTrap::sub_4A9F10 / CDoor::sub_4A6B70 set it while the thing waits for its crate:
+    // blue, or blue/red swapping every game tick while the owner has no Workshop. Research\Blueprint-Blue.md)
+    enum OverrideTexture : uint8_t {
+        OT_None = 0,  // +0x4D & 0x02 clear: the model's own materials
+        OT_Blue = 1,  // render info +0x73 = one of CWorld's three BlueTexture ids (+0xA367 / +0xA36F / +0xA377)
+        OT_Red = 2,  // one of the three RedTexture ids (+0xA363 / +0xA36B / +0xA373)
+        OT_Other = 3,  // some other texture id (not seen yet)
     };
 
     enum RoomFlags : uint8_t {
@@ -621,7 +636,8 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Door, doorLock) == 72);
     static_assert(offsetof(Door, blueprint) == 76);
     static_assert(offsetof(Door, typeFlags) == 80);
-    static_assert(sizeof(Door) == 84);
+    static_assert(offsetof(Door, overrideTexture) == 84);
+    static_assert(sizeof(Door) == 88);
     static_assert(offsetof(Trap, tagId) == 12);
     static_assert(offsetof(Trap, owner) == 14);
     static_assert(offsetof(Trap, direction) == 16);
@@ -644,6 +660,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Trap, typeFlags) == 60);
     static_assert(offsetof(Trap, renderFlags) == 64);
     static_assert(offsetof(Trap, renderFlags2) == 65);
+    static_assert(offsetof(Trap, overrideTexture) == 66);
     static_assert(sizeof(Trap) == 68);
     static_assert(offsetof(Creature, lastPos) == 12);
     static_assert(offsetof(Creature, tagId) == 24);

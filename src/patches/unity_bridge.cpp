@@ -720,6 +720,25 @@ namespace {
     static_assert(offsetof(dk2::CRenderInfo, _flags2) == 0xAF);
     static_assert(offsetof(dk2::MyTrapDataObj, f88) == 0x88);
 
+    // v37: the texture DK2 swaps in on a trap or door (CRenderInfo::sub_4B4580: +0x4D |= 0x02, +0x73 = the texture id;
+    // CRenderInfo_sub_59D4B0 tests 0x02 at 0x59D538. 0x01 is a different mode, set by sub_4B45B0)
+    static_assert(offsetof(dk2::CRenderInfo, f4D) == 0x4D);
+    static_assert(offsetof(dk2::CRenderInfo, f73) == 0x73);
+    static_assert(offsetof(dk2::CWorld, RedTexture_texIdx) == 0xA363);
+    static_assert(offsetof(dk2::CWorld, BlueTexture_texIdx_A377) == 0xA377);
+    uint8_t overrideTextureOf(const dk2::CRenderInfo &ri) {
+        using namespace patch::unity_bridge;
+        if ((ri.f4D & 2) == 0) return OT_None;
+        const dk2::CWorld *w = dk2::g_pCWorld;
+        if (!w) return OT_Other;
+        int tex = ri.f73;
+        if (tex == w->BlueTexture_texIdx || tex == w->BlueTexture_texIdx_A36F || tex == w->BlueTexture_texIdx_A377)
+            return OT_Blue;
+        if (tex == w->RedTexture_texIdx || tex == w->RedTexture_texIdx_A36B || tex == w->RedTexture_texIdx_A373)
+            return OT_Red;
+        return OT_Other;
+    }
+
     // which of the trap type's 4 models the render info draws, 0..3 (2 = idle, 3 = firing); 255 = anywhere else
     uint8_t trapArtSlot(const dk2::CTrap *t) {
         if (!t->typeData || !t->renderInfo.pWorldEntry) return 255;
@@ -780,7 +799,8 @@ namespace {
             r.typeFlags = t->typeData ? (uint32_t) t->typeData->f88 : 0;
             r.renderFlags = (uint8_t) ri.flags;
             r.renderFlags2 = (uint8_t) ri._flags2;
-            r.pad[0] = r.pad[1] = 0;
+            r.overrideTexture = overrideTextureOf(ri);
+            r.pad = 0;
         }
         h.trapsCount = count;
         h.trapsMismatch = mismatch;
@@ -867,6 +887,8 @@ namespace {
             r.doorLock = d->doorLock;
             r.blueprint = d->blueprint;
             r.typeFlags = d->typeData ? (uint32_t) d->typeData->f8B : 0;
+            r.overrideTexture = overrideTextureOf(ri);
+            r.pad[0] = r.pad[1] = r.pad[2] = 0;
         }
         h.doorsCount = count;
         h.doorsState = tooMany ? DS_TooMany : DS_Exported;
