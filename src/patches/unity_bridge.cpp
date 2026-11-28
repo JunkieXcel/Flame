@@ -21,6 +21,8 @@
 #include "dk2/entities/CDeadBody.h"
 #include "dk2/entities/CTrap.h"
 #include "dk2/entities/data/MyTrapDataObj.h"
+#include "dk2/entities/CDoor.h"
+#include "dk2/entities/data/MyDoorDataObj.h"
 #include "dk2/entities/data/MyCreatureDataObj.h"
 #include "dk2/CState.h"
 #include "dk2/entities/CRoom.h"
@@ -785,6 +787,91 @@ namespace {
         h.trapsState = TPS_Exported;
     }
 
+    // v36: the CDoor fields the door table reads (offsets read in DKII.EXE 2026-11-28, Research\Doors.md)
+    static_assert(offsetof(dk2::CDoor, typeId) == 0xF6);
+    static_assert(offsetof(dk2::CDoor, typeData) == 0xF7);
+    static_assert(offsetof(dk2::CDoor, doorPosition) == 0xFB);
+    static_assert(offsetof(dk2::CDoor, keyLockedObjectTag) == 0x101);
+    static_assert(offsetof(dk2::CDoor, frameObjectTag) == 0x103);
+    static_assert(offsetof(dk2::CDoor, blueprint) == 0x109);
+    static_assert(offsetof(dk2::CDoor, doorOpen) == 0x10D);
+    static_assert(offsetof(dk2::CDoor, doorLock) == 0x111);
+    static_assert(offsetof(dk2::CDoor, doorDirection) == 0x119);
+    static_assert(offsetof(dk2::CRenderInfo, animationId) == 0xAE);  // CDoor +0xF2, read by CDoor::tick
+    static_assert(offsetof(dk2::MyDoorDataObj, f8B) == 0x8B);
+
+    // which of the door type's 5 models the render info draws, 0..4 (2 = still, 3 = opening, 4 = closing);
+    // 255 = anywhere else
+    uint8_t doorArtSlot(const dk2::CDoor *d) {
+        if (!d->typeData || !d->renderInfo.pWorldEntry) return 255;
+        intptr_t diff = (intptr_t) d->renderInfo.pWorldEntry - (intptr_t) d->typeData;
+        if (diff < 0 || diff % 27 != 0 || diff / 27 >= 5) return 255;
+        return (uint8_t) (diff / 27);
+    }
+
+    // v36: copies every door in the game's thing table. called between the odd and even sequence, like the traps
+    void writeDoors(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        h.doorsCount = 0;
+        if (!inLevel) {
+            h.doorsState = DS_NotInLevel;
+            return;
+        }
+        auto *out = (Door *) ((uint8_t *) &h + c_doorsOffset);
+        uint32_t count = 0;
+        bool tooMany = false;
+        // recognised by their vtable, like the traps (CDoor::constructor 0x4B7310 sets it). Slot 0 is never used
+        for (int tag = 1; tag < 4096; ++tag) {
+            if (!dk2::sceneObjectsPresent[tag]) continue;
+            dk2::CTag *tg = dk2::sceneObjects[tag];
+            if (!tg) continue;
+            if (tg->getVtbl() != dk2::CDoor::vftable) continue;
+            if (count >= c_maxDoors) {
+                tooMany = true;
+                break;
+            }
+            auto *d = (dk2::CDoor *) tg;
+            const dk2::CRenderInfo &ri = d->renderInfo;
+            Door &r = out[count++];
+            r.pos[0] = d->f16_pos.x;
+            r.pos[1] = d->f16_pos.y;
+            r.pos[2] = d->f16_pos.z;
+            r.tagId = d->f0_tagId;
+            r.owner = d->f24_playerId;
+            r.direction = d->fF0_direction;
+            r.typeId = d->typeId;
+            r.artSlot = doorArtSlot(d);
+            r.animationId = ri.animationId;
+            r.doorDirection = d->doorDirection;
+            r.baseColour[0] = (uint8_t) ri.x48;
+            r.baseColour[1] = (uint8_t) ri.y49;
+            r.baseColour[2] = (uint8_t) ri.z4A;
+            r.kind = (uint8_t) d->fE_type;
+            r.pictureCounter = pictureCounterOf(ri);
+            r.currentFrame = ri.currentFrame;
+            r.lastFrame = ri.lastFrame;
+            r.health = d->f3C_health;
+            r.widthScale = ri._widthScale;
+            r.heightScale = ri._heightScale;
+            r.tiltA = (uint16_t) ri.f20;
+            r.tiltB = ri.f24;
+            r.drawOffset[0] = ri.f51;
+            r.drawOffset[1] = ri.f53;
+            r.drawOffset[2] = ri.f55;
+            r.frameObjectTag = d->frameObjectTag;
+            r.keyLockedObjectTag = d->keyLockedObjectTag;
+            r.renderFlags = (uint8_t) ri.flags;
+            r.renderFlags2 = (uint8_t) ri._flags2;
+            r.doorPosition = d->doorPosition;
+            r.doorOpen = d->doorOpen;
+            r.doorLock = d->doorLock;
+            r.blueprint = d->blueprint;
+            r.typeFlags = d->typeData ? (uint32_t) d->typeData->f8B : 0;
+        }
+        h.doorsCount = count;
+        h.doorsState = tooMany ? DS_TooMany : DS_Exported;
+    }
+
     bool open() {
         using namespace patch::unity_bridge;
         g_mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, c_mappingSize, c_mappingName);
@@ -860,6 +947,7 @@ void patch::unity_bridge::write_frame() {
     writeRooms(h, inLevel);
     writeCreatures(h, inLevel);
     writeTraps(h, inLevel);
+    writeDoors(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
     h.ambient[1] = dk2::g_vec_760A98.y;
     h.ambient[2] = dk2::g_vec_760A98.z;

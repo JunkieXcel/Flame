@@ -25,7 +25,9 @@ namespace patch::unity_bridge {
     // v31 (2026-11-23): the Keeper hand pointer (picture set, frame, slot, mouse position), Header 288 -> 328 bytes
     // v34 (2026-11-28): each object's and creature's picture counter (CRenderInfo +0x34), in the old Object pad and
     // Creature pad2 slots, same sizes
-    constexpr uint32_t c_version = 35;
+    // v35 (2026-11-28): the traps (Trap table)
+    // v36 (2026-11-28): the doors (Door table after the traps), Header 348 -> 356 bytes
+    constexpr uint32_t c_version = 36;
 
     // fixed places in the block after the header
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
@@ -41,6 +43,9 @@ namespace patch::unity_bridge {
     // v35: Trap[trapsCount], in the gap between the lights (end at 3 MB + 48 KB) and the objects
     constexpr uint32_t c_trapsOffset = 3 * 1024 * 1024 + 64 * 1024;
     constexpr uint32_t c_maxTraps = 4096;  // the size of the game's thing table, so every trap fits
+    // v36: Door[doorsCount], in the rest of that gap (the traps end at 3 MB + 336 KB)
+    constexpr uint32_t c_doorsOffset = 3 * 1024 * 1024 + 336 * 1024;
+    constexpr uint32_t c_maxDoors = 2048;  // half the thing table: a level with more doors gets DS_TooMany
     constexpr uint32_t c_objectsOffset = 3 * 1024 * 1024 + 512 * 1024;  // Object[objectsCount]
     constexpr uint32_t c_maxObjects = 4096;  // the size of the game's thing table, so every object fits
     // v20: Room[roomsCount]; v24: moved from +768 KB, the bigger objects (84 bytes x 4096) end at +848 KB
@@ -96,6 +101,13 @@ namespace patch::unity_bridge {
     enum TrapsState : uint32_t {
         TPS_Exported = 0,  // trapsCount records: every CTrap in the game's thing table
         TPS_NotInLevel = 1,  // no level: trapsCount = 0
+    };
+
+    // v36: why the doors of this frame were or were not exported
+    enum DoorsState : uint32_t {
+        DS_Exported = 0,  // doorsCount records: every CDoor in the game's thing table
+        DS_NotInLevel = 1,  // no level: doorsCount = 0
+        DS_TooMany = 2,  // more than c_maxDoors CDoors: only the first c_maxDoors (by tag) were exported
     };
 
     // which of the game's three cursor slots the hand picture came from (Header::pointerSlot)
@@ -223,6 +235,10 @@ namespace patch::unity_bridge {
         uint32_t trapsCount;
         uint32_t trapsState;  // TrapsState of this frame
         uint32_t trapsMismatch;  // CTraps whose CThing::fE_type is not 3 (expected 0)
+        // v36: the game's doors (Wooden, Braced, Steel, Magic, Secret, Barricades, Hero Portcullis): Door records at
+        // c_doorsOffset, copied every frame
+        uint32_t doorsCount;
+        uint32_t doorsState;  // DoorsState of this frame
     };
 
     // Tile::light: the one steady light the engine gives a tile (CBridge::sub_441CD0, a temporary
@@ -445,6 +461,44 @@ namespace patch::unity_bridge {
         uint8_t pad[2];
     };
 
+    // v36: one CDoor from the game's thing table (a CPhysicalThing like CTrap: doors don't move).
+    // Read 2026-11-28 (Research\Doors.md). Field names after Flame's CDoor.h; meanings unchecked unless said
+    struct Door {
+        int32_t pos[3];  // CThing +0x1A f16_pos, 1/4096 of a tile, up = +z like the objects
+        uint16_t tagId;  // CTag::f0_tagId, its slot in the thing table
+        uint16_t owner;  // CThing +0x28 f24_playerId
+        uint16_t direction;  // CPhysicalThing +0xF4 fF0_direction, 0..2047
+        uint8_t typeId;  // CDoor +0xF6: the door type (Doors.kwd)
+        // which of the type's 5 models (27-byte CWorldEntry records of MyDoorDataObj) the engine draws now:
+        // (render info pWorldEntry - CDoor +0xF7 typeData) / 27. 2 = still door (+0x36, types with flag 0x40),
+        // 3 = opening (+0x51), 4 = closing (+0x6C; CDoor::init starts the other types on it); 255 = none
+        uint8_t artSlot;
+        // render info +0xAE (= CDoor +0xF2): CDoor::tick reads it as the way the door swings, 1 = open(ing), 0 =
+        // clos(ing); when it differs from doorOpen the tick swaps the model and carries on from 1 - currentFrame
+        uint8_t animationId;
+        uint8_t doorDirection;  // CDoor +0x119: CDoor::tick picks the x or the y neighbours by it (which way it faces)
+        uint8_t baseColour[3];  // render info +0x48..4A, like Object::baseColour
+        uint8_t kind;  // CThing::fE_type (raw; the number DK2 uses for doors is not read yet)
+        uint16_t pictureCounter;  // render info +0x34, like Object::pictureCounter
+        int32_t currentFrame;  // render info +0x94, 1/4096 of the whole animation
+        int32_t lastFrame;  // render info +0x90, the phase at the previous tick
+        int32_t health;  // CPhysicalThing +0x40 f3C_health
+        uint32_t widthScale;  // render info +0x4
+        int32_t heightScale;  // render info +0x8
+        uint16_t tiltA;  // render info +0x20, like Object::tiltA
+        uint16_t tiltB;  // render info +0x24
+        int16_t drawOffset[3];  // render info +0x51/+0x53/+0x55, like Object::drawOffset
+        uint16_t frameObjectTag;  // CDoor +0x103: tag of the door's frame object (from CDoor::init's argument)
+        uint16_t keyLockedObjectTag;  // CDoor +0x101 (assumed: the lock chain object while locked)
+        uint8_t renderFlags;  // render info +0xAD
+        uint8_t renderFlags2;  // render info +0xAF (bit 0 = drawn for the local player, as for traps: unchecked)
+        int32_t doorPosition;  // CDoor +0xFB (CDoor::init sets 0x2000)
+        int32_t doorOpen;  // CDoor +0x10D: CDoor::tick swings the door open while non-zero
+        int32_t doorLock;  // CDoor +0x111 (CDoor::tick compares it with 3)
+        int32_t blueprint;  // CDoor +0x109: CDoor::init sets 1 (assumed: placed, waiting for its crate)
+        uint32_t typeFlags;  // MyDoorDataObj +0x8B (0x40 = no open/close: the still model, slot 2)
+    };
+
     enum RoomFlags : uint8_t {
         RF_Destroyed = 1 << 0,  // CRoom +0x9A bit 0, set by CRoom::fun_4E9130: DK2 draws the room's destroyed pieces
         // v21: CRoom +0x80 (specialTileOffset) bit 0, set by MyRooms::calcSpecialTileOffset (0x4EF5E0) for the Guard
@@ -537,7 +591,37 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, trapsCount) == 336);
     static_assert(offsetof(Header, trapsState) == 340);
     static_assert(offsetof(Header, trapsMismatch) == 344);
-    static_assert(sizeof(Header) == 348);
+    static_assert(offsetof(Header, doorsCount) == 348);
+    static_assert(offsetof(Header, doorsState) == 352);
+    static_assert(sizeof(Header) == 356);
+    static_assert(offsetof(Door, tagId) == 12);
+    static_assert(offsetof(Door, owner) == 14);
+    static_assert(offsetof(Door, direction) == 16);
+    static_assert(offsetof(Door, typeId) == 18);
+    static_assert(offsetof(Door, artSlot) == 19);
+    static_assert(offsetof(Door, animationId) == 20);
+    static_assert(offsetof(Door, doorDirection) == 21);
+    static_assert(offsetof(Door, baseColour) == 22);
+    static_assert(offsetof(Door, kind) == 25);
+    static_assert(offsetof(Door, pictureCounter) == 26);
+    static_assert(offsetof(Door, currentFrame) == 28);
+    static_assert(offsetof(Door, lastFrame) == 32);
+    static_assert(offsetof(Door, health) == 36);
+    static_assert(offsetof(Door, widthScale) == 40);
+    static_assert(offsetof(Door, heightScale) == 44);
+    static_assert(offsetof(Door, tiltA) == 48);
+    static_assert(offsetof(Door, tiltB) == 50);
+    static_assert(offsetof(Door, drawOffset) == 52);
+    static_assert(offsetof(Door, frameObjectTag) == 58);
+    static_assert(offsetof(Door, keyLockedObjectTag) == 60);
+    static_assert(offsetof(Door, renderFlags) == 62);
+    static_assert(offsetof(Door, renderFlags2) == 63);
+    static_assert(offsetof(Door, doorPosition) == 64);
+    static_assert(offsetof(Door, doorOpen) == 68);
+    static_assert(offsetof(Door, doorLock) == 72);
+    static_assert(offsetof(Door, blueprint) == 76);
+    static_assert(offsetof(Door, typeFlags) == 80);
+    static_assert(sizeof(Door) == 84);
     static_assert(offsetof(Trap, tagId) == 12);
     static_assert(offsetof(Trap, owner) == 14);
     static_assert(offsetof(Trap, direction) == 16);
@@ -641,7 +725,8 @@ namespace patch::unity_bridge {
     static_assert(c_tilesOffset + c_maxMapSide * c_maxMapSide * sizeof(Tile) <= c_creaturesOffset);
     static_assert(c_creaturesOffset + c_maxCreatures * sizeof(Creature) <= c_lightsOffset);
     static_assert(c_lightsOffset + c_maxLights * sizeof(Light) <= c_trapsOffset);
-    static_assert(c_trapsOffset + c_maxTraps * sizeof(Trap) <= c_objectsOffset);
+    static_assert(c_trapsOffset + c_maxTraps * sizeof(Trap) <= c_doorsOffset);
+    static_assert(c_doorsOffset + c_maxDoors * sizeof(Door) <= c_objectsOffset);
     static_assert(c_objectsOffset + c_maxObjects * sizeof(Object) <= c_roomsOffset);
     static_assert(c_roomsOffset + c_maxRooms * sizeof(Room) <= c_bendOffset);
     static_assert(c_bendOffset + c_maxBendTiles * sizeof(TileBend) <= c_mappingSize);
