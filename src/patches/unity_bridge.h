@@ -25,7 +25,7 @@ namespace patch::unity_bridge {
     // v31 (2026-11-23): the Keeper hand pointer (picture set, frame, slot, mouse position), Header 288 -> 328 bytes
     // v34 (2026-11-28): each object's and creature's picture counter (CRenderInfo +0x34), in the old Object pad and
     // Creature pad2 slots, same sizes
-    constexpr uint32_t c_version = 34;
+    constexpr uint32_t c_version = 35;
 
     // fixed places in the block after the header
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
@@ -38,6 +38,9 @@ namespace patch::unity_bridge {
     constexpr uint32_t c_lightsOffset = 3 * 1024 * 1024;  // Light[lightsCount]
     constexpr uint32_t c_maxLights = 1024;
     constexpr uint32_t c_maxListWalk = 65536;  // a longer light list is taken as broken
+    // v35: Trap[trapsCount], in the gap between the lights (end at 3 MB + 48 KB) and the objects
+    constexpr uint32_t c_trapsOffset = 3 * 1024 * 1024 + 64 * 1024;
+    constexpr uint32_t c_maxTraps = 4096;  // the size of the game's thing table, so every trap fits
     constexpr uint32_t c_objectsOffset = 3 * 1024 * 1024 + 512 * 1024;  // Object[objectsCount]
     constexpr uint32_t c_maxObjects = 4096;  // the size of the game's thing table, so every object fits
     // v20: Room[roomsCount]; v24: moved from +768 KB, the bigger objects (84 bytes x 4096) end at +848 KB
@@ -87,6 +90,12 @@ namespace patch::unity_bridge {
     enum CreaturesState : uint32_t {
         CS_Exported = 0,  // creaturesCount records: every CCreature and CDeadBody in the game's thing table
         CS_NotInLevel = 1,  // no level: creaturesCount = 0
+    };
+
+    // v35: why the traps of this frame were or were not exported
+    enum TrapsState : uint32_t {
+        TPS_Exported = 0,  // trapsCount records: every CTrap in the game's thing table
+        TPS_NotInLevel = 1,  // no level: trapsCount = 0
     };
 
     // which of the game's three cursor slots the hand picture came from (Header::pointerSlot)
@@ -210,6 +219,10 @@ namespace patch::unity_bridge {
         // sub_40D670, in sub_40CAE0 at 0x40CBCA, is redirected through a counter). DK2 skips it over diggable walls,
         // some things under the hand, etc. (sub_40CAE0's conditions). 0 also when the redirect could not be installed
         uint16_t handTopDrawn;
+        // v35: the game's traps (Sentry, Alarm, Guard Post ...): Trap records at c_trapsOffset, copied every frame
+        uint32_t trapsCount;
+        uint32_t trapsState;  // TrapsState of this frame
+        uint32_t trapsMismatch;  // CTraps whose CThing::fE_type is not 3 (expected 0)
     };
 
     // Tile::light: the one steady light the engine gives a tile (CBridge::sub_441CD0, a temporary
@@ -398,6 +411,40 @@ namespace patch::unity_bridge {
         uint16_t pictureCounter;  // v34: render info +0x34, like Object::pictureCounter (e.g. Fairy wings flapping)
     };
 
+    // v35: one CTrap from the game's thing table (a CPhysicalThing: no last position or facing, traps don't move).
+    // Read 2026-11-28 (Research\Traps.md)
+    struct Trap {
+        int32_t pos[3];  // CThing +0x1A f16_pos, 1/4096 of a tile, up = +z like the objects
+        uint16_t tagId;  // CTag::f0_tagId, its slot in the thing table
+        uint16_t owner;  // CThing +0x28 f24_playerId
+        uint16_t direction;  // CPhysicalThing +0xF4 fF0_direction, 0..2047
+        uint8_t typeId;  // CTrap +0xF6: the trap type (Traps.kwd)
+        // which of the type's 4 models (27-byte CWorldEntry records of MyTrapDataObj) the engine draws now:
+        // (render info pWorldEntry - CTrap +0xF7 typeData) / 27. 2 = idle (typeData +0x36, set by CTrap::init), 3 =
+        // firing (+0x51, set when it shoots, back to 2 when that animation ends unless type flag 0x200); 255 = none
+        uint8_t artSlot;
+        uint8_t animationId;  // render info +0xAE
+        // CTrap +0x10C raw. Bit 0x10 is copied from type flag 0x20 at creation and makes CTrap::fun_4AA050 answer no:
+        // guessed "hidden from other players until found" - to be checked in game
+        uint8_t trapFlags;
+        uint8_t baseColour[3];  // render info +0x48..4A, like Object::baseColour
+        uint8_t kind;  // CThing::fE_type (expected 3)
+        uint16_t pictureCounter;  // render info +0x34, like Object::pictureCounter
+        int32_t currentFrame;  // render info +0x94, 1/4096 of the whole animation
+        int32_t lastFrame;  // render info +0x90, the phase at the previous tick
+        int32_t health;  // CPhysicalThing +0x40 f3C_health
+        uint32_t widthScale;  // render info +0x4
+        int32_t heightScale;  // render info +0x8
+        uint16_t tiltA;  // render info +0x20, like Object::tiltA
+        uint16_t tiltB;  // render info +0x24
+        int16_t drawOffset[3];  // render info +0x51/+0x53/+0x55, like Object::drawOffset
+        uint16_t beingDisarmed;  // CTrap +0x115 (Flame's name, unchecked)
+        uint32_t typeFlags;  // MyTrapDataObj +0x88 (the type's flags: 0x20 copied to trapFlags 0x10, 0x200 above)
+        uint8_t renderFlags;  // render info +0xAD (CTrap::tick: & 6 = the fire animation has ended)
+        uint8_t renderFlags2;  // render info +0xAF (bit 0 tested by CTrap::fun_4AA050)
+        uint8_t pad[2];
+    };
+
     enum RoomFlags : uint8_t {
         RF_Destroyed = 1 << 0,  // CRoom +0x9A bit 0, set by CRoom::fun_4E9130: DK2 draws the room's destroyed pieces
         // v21: CRoom +0x80 (specialTileOffset) bit 0, set by MyRooms::calcSpecialTileOffset (0x4EF5E0) for the Guard
@@ -487,7 +534,33 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, handThingsCount) == 328);
     static_assert(offsetof(Header, handTopTag) == 332);
     static_assert(offsetof(Header, handTopDrawn) == 334);
-    static_assert(sizeof(Header) == 336);
+    static_assert(offsetof(Header, trapsCount) == 336);
+    static_assert(offsetof(Header, trapsState) == 340);
+    static_assert(offsetof(Header, trapsMismatch) == 344);
+    static_assert(sizeof(Header) == 348);
+    static_assert(offsetof(Trap, tagId) == 12);
+    static_assert(offsetof(Trap, owner) == 14);
+    static_assert(offsetof(Trap, direction) == 16);
+    static_assert(offsetof(Trap, typeId) == 18);
+    static_assert(offsetof(Trap, artSlot) == 19);
+    static_assert(offsetof(Trap, animationId) == 20);
+    static_assert(offsetof(Trap, trapFlags) == 21);
+    static_assert(offsetof(Trap, baseColour) == 22);
+    static_assert(offsetof(Trap, kind) == 25);
+    static_assert(offsetof(Trap, pictureCounter) == 26);
+    static_assert(offsetof(Trap, currentFrame) == 28);
+    static_assert(offsetof(Trap, lastFrame) == 32);
+    static_assert(offsetof(Trap, health) == 36);
+    static_assert(offsetof(Trap, widthScale) == 40);
+    static_assert(offsetof(Trap, heightScale) == 44);
+    static_assert(offsetof(Trap, tiltA) == 48);
+    static_assert(offsetof(Trap, tiltB) == 50);
+    static_assert(offsetof(Trap, drawOffset) == 52);
+    static_assert(offsetof(Trap, beingDisarmed) == 58);
+    static_assert(offsetof(Trap, typeFlags) == 60);
+    static_assert(offsetof(Trap, renderFlags) == 64);
+    static_assert(offsetof(Trap, renderFlags2) == 65);
+    static_assert(sizeof(Trap) == 68);
     static_assert(offsetof(Creature, lastPos) == 12);
     static_assert(offsetof(Creature, tagId) == 24);
     static_assert(offsetof(Creature, owner) == 26);
@@ -567,7 +640,8 @@ namespace patch::unity_bridge {
     static_assert(c_terrainLightsOffset + 256 * sizeof(TerrainLight) <= c_tilesOffset);
     static_assert(c_tilesOffset + c_maxMapSide * c_maxMapSide * sizeof(Tile) <= c_creaturesOffset);
     static_assert(c_creaturesOffset + c_maxCreatures * sizeof(Creature) <= c_lightsOffset);
-    static_assert(c_lightsOffset + c_maxLights * sizeof(Light) <= c_objectsOffset);
+    static_assert(c_lightsOffset + c_maxLights * sizeof(Light) <= c_trapsOffset);
+    static_assert(c_trapsOffset + c_maxTraps * sizeof(Trap) <= c_objectsOffset);
     static_assert(c_objectsOffset + c_maxObjects * sizeof(Object) <= c_roomsOffset);
     static_assert(c_roomsOffset + c_maxRooms * sizeof(Room) <= c_bendOffset);
     static_assert(c_bendOffset + c_maxBendTiles * sizeof(TileBend) <= c_mappingSize);

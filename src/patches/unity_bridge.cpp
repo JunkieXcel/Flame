@@ -19,6 +19,8 @@
 #include "dk2/entities/CObject.h"
 #include "dk2/entities/CCreature.h"
 #include "dk2/entities/CDeadBody.h"
+#include "dk2/entities/CTrap.h"
+#include "dk2/entities/data/MyTrapDataObj.h"
 #include "dk2/entities/data/MyCreatureDataObj.h"
 #include "dk2/CState.h"
 #include "dk2/entities/CRoom.h"
@@ -706,6 +708,83 @@ namespace {
         h.creaturesState = CS_Exported;
     }
 
+    // v35: the CTrap fields the trap table reads (offsets read in DKII.EXE 2026-11-28, Research\Traps.md)
+    static_assert(offsetof(dk2::CTrap, typeId) == 0xF6);
+    static_assert(offsetof(dk2::CTrap, typeData) == 0xF7);
+    static_assert(offsetof(dk2::CTrap, triggerTrapsInRange_flags) == 0x10C);
+    static_assert(offsetof(dk2::CTrap, beingDisarmed) == 0x115);
+    static_assert(offsetof(dk2::CPhysicalThing, renderInfo) == 0x44);
+    static_assert(offsetof(dk2::CRenderInfo, flags) == 0xAD);
+    static_assert(offsetof(dk2::CRenderInfo, _flags2) == 0xAF);
+    static_assert(offsetof(dk2::MyTrapDataObj, f88) == 0x88);
+
+    // which of the trap type's 4 models the render info draws, 0..3 (2 = idle, 3 = firing); 255 = anywhere else
+    uint8_t trapArtSlot(const dk2::CTrap *t) {
+        if (!t->typeData || !t->renderInfo.pWorldEntry) return 255;
+        intptr_t diff = (intptr_t) t->renderInfo.pWorldEntry - (intptr_t) t->typeData;
+        if (diff < 0 || diff % 27 != 0 || diff / 27 >= 4) return 255;
+        return (uint8_t) (diff / 27);
+    }
+
+    // v35: copies every trap in the game's thing table. called between the odd and even sequence, like the camera
+    void writeTraps(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        h.trapsCount = 0;
+        h.trapsMismatch = 0;
+        if (!inLevel) {
+            h.trapsState = TPS_NotInLevel;
+            return;
+        }
+        auto *out = (Trap *) ((uint8_t *) &h + c_trapsOffset);
+        uint32_t count = 0;
+        uint32_t mismatch = 0;
+        // recognised by their vtable, like the objects (CTrap::constructor 0x4B7400 sets it). Slot 0 is never used
+        for (int tag = 1; tag < 4096 && count < c_maxTraps; ++tag) {
+            if (!dk2::sceneObjectsPresent[tag]) continue;
+            dk2::CTag *tg = dk2::sceneObjects[tag];
+            if (!tg) continue;
+            if (tg->getVtbl() != dk2::CTrap::vftable) continue;
+            auto *t = (dk2::CTrap *) tg;
+            // every record is kept, spare ones too (whether DK2 keeps spare trap records, like creatures, isn't known)
+            if (t->fE_type != 3) mismatch++;
+            const dk2::CRenderInfo &ri = t->renderInfo;
+            Trap &r = out[count++];
+            r.pos[0] = t->f16_pos.x;
+            r.pos[1] = t->f16_pos.y;
+            r.pos[2] = t->f16_pos.z;
+            r.tagId = t->f0_tagId;
+            r.owner = t->f24_playerId;
+            r.direction = t->fF0_direction;
+            r.typeId = t->typeId;
+            r.artSlot = trapArtSlot(t);
+            r.animationId = ri.animationId;
+            r.trapFlags = (uint8_t) t->triggerTrapsInRange_flags;
+            r.baseColour[0] = (uint8_t) ri.x48;
+            r.baseColour[1] = (uint8_t) ri.y49;
+            r.baseColour[2] = (uint8_t) ri.z4A;
+            r.kind = (uint8_t) t->fE_type;
+            r.pictureCounter = pictureCounterOf(ri);
+            r.currentFrame = ri.currentFrame;
+            r.lastFrame = ri.lastFrame;
+            r.health = t->f3C_health;
+            r.widthScale = ri._widthScale;
+            r.heightScale = ri._heightScale;
+            r.tiltA = (uint16_t) ri.f20;
+            r.tiltB = ri.f24;
+            r.drawOffset[0] = ri.f51;
+            r.drawOffset[1] = ri.f53;
+            r.drawOffset[2] = ri.f55;
+            r.beingDisarmed = t->beingDisarmed;
+            r.typeFlags = t->typeData ? (uint32_t) t->typeData->f88 : 0;
+            r.renderFlags = (uint8_t) ri.flags;
+            r.renderFlags2 = (uint8_t) ri._flags2;
+            r.pad[0] = r.pad[1] = 0;
+        }
+        h.trapsCount = count;
+        h.trapsMismatch = mismatch;
+        h.trapsState = TPS_Exported;
+    }
+
     bool open() {
         using namespace patch::unity_bridge;
         g_mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, c_mappingSize, c_mappingName);
@@ -780,6 +859,7 @@ void patch::unity_bridge::write_frame() {
     writeObjects(h, inLevel);
     writeRooms(h, inLevel);
     writeCreatures(h, inLevel);
+    writeTraps(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
     h.ambient[1] = dk2::g_vec_760A98.y;
     h.ambient[2] = dk2::g_vec_760A98.z;
