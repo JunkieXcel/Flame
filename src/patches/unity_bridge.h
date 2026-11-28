@@ -23,7 +23,9 @@ namespace patch::unity_bridge {
     // v29-30 (2026-11-21, one feature; v29 was a test build without the offset): creatures' two tilt angles and
     // draw offset, Creature 76 -> 88 bytes
     // v31 (2026-11-23): the Keeper hand pointer (picture set, frame, slot, mouse position), Header 288 -> 328 bytes
-    constexpr uint32_t c_version = 33;
+    // v34 (2026-11-28): each object's and creature's picture counter (CRenderInfo +0x34), in the old Object pad and
+    // Creature pad2 slots, same sizes
+    constexpr uint32_t c_version = 34;
 
     // fixed places in the block after the header
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
@@ -296,7 +298,10 @@ namespace patch::unity_bridge {
         int32_t currentFrame;  // CRenderInfo::currentFrame
         uint32_t mapWhoType;  // CThing::f12_mapWhoType, meaning unknown (maybe: on the map / in a hand)
         int16_t floorHeight;  // CThing::f22_floorHeight
-        uint16_t pad;
+        // v34: CRenderInfo +0x34, 0..4096: which picture of a several-picture material DK2 draws, picture =
+        // floor(count x pictureCounter / 4096) clamped (MyScaledSurface::sub_581B80, via createCEngineAnimMesh; read
+        // 2026-11-28, Research\Material-Picture-Lists.md). E.g. the MPD Level Indicator's number
+        uint16_t pictureCounter;
         int32_t goldHeld;  // v14: CObject +0x14A (unionData.l40_gold.goldHeld) for gold (types 1, 2, 3), else 0
         // v18: the colour the engine starts the object's light from, before adding the lights (CRenderInfo +0x48/49/4A,
         // CObject +0x8C/8D/8E). CRoom::fun_4E6220 sets it to the room terrain's ambient for room furniture (terrain flag
@@ -390,7 +395,7 @@ namespace patch::unity_bridge {
         // v29: render info +0x51/+0x53/+0x55, like Object::drawOffset: static_CRenderInfo_sub_59C2A0 adds it to pos and
         // lastPos, and createCEngineAnimMesh calls it too (0x59CA93). Lifts a creature onto a Torture Wheel (assumed)
         int16_t drawOffset[3];
-        uint8_t pad2[2];
+        uint16_t pictureCounter;  // v34: render info +0x34, like Object::pictureCounter (e.g. Fairy wings flapping)
     };
 
     enum RoomFlags : uint8_t {
@@ -506,6 +511,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Creature, tiltA) == 76);
     static_assert(offsetof(Creature, tiltB) == 78);
     static_assert(offsetof(Creature, drawOffset) == 80);
+    static_assert(offsetof(Creature, pictureCounter) == 86);
     static_assert(sizeof(Creature) == 88);
     static_assert(offsetof(Room, typeId) == 2);
     static_assert(offsetof(Room, flags) == 3);
@@ -524,6 +530,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Object, currentFrame) == 28);
     static_assert(offsetof(Object, mapWhoType) == 32);
     static_assert(offsetof(Object, floorHeight) == 36);
+    static_assert(offsetof(Object, pictureCounter) == 38);
     static_assert(offsetof(Object, goldHeld) == 40);
     static_assert(offsetof(Object, baseColour) == 44);
     static_assert(offsetof(Object, artSlot) == 47);

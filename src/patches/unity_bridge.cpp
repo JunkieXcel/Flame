@@ -433,6 +433,14 @@ namespace {
         h.lightsState = LS_Exported;
     }
 
+    // v34: CRenderInfo +0x34 (_randVal2), the counter that picks the picture of a several-picture material, 0..4096
+    // (CRenderInfo::sub_4B4550 wraps it at +0x3C = 0x1000). Clamped so it fits the bridge's 16 bits
+    uint16_t pictureCounterOf(const dk2::CRenderInfo &ri) {
+        static_assert(offsetof(dk2::CRenderInfo, _randVal2) == 0x34);
+        int v = ri._randVal2;
+        return (uint16_t) (v < 0 ? 0 : v > 0x1000 ? 0x1000 : v);
+    }
+
     // v28: which of the object type's 8 models (27-byte CWorldEntry records of MyObjectDataObj) the engine draws now,
     // 0..7; 255 = none or not one of them. See Object::artSlot
     static_assert(sizeof(dk2::CWorldEntry) == 27);
@@ -484,7 +492,7 @@ namespace {
             r.currentFrame = o->renderInfo.currentFrame;
             r.mapWhoType = o->f12_mapWhoType;
             r.floorHeight = o->f22_floorHeight;
-            r.pad = 0;
+            r.pictureCounter = pictureCounterOf(o->renderInfo);
             r.goldHeld = (o->typeId >= 1 && o->typeId <= 3) ? o->unionData.l40_gold.goldHeld : 0;
             r.baseColour[0] = (uint8_t) o->renderInfo.x48;
             r.baseColour[1] = (uint8_t) o->renderInfo.y49;
@@ -642,7 +650,7 @@ namespace {
         r.drawOffset[0] = p->renderInfo.f51;  // v29: the engine adds it before drawing (0x59C2A0)
         r.drawOffset[1] = p->renderInfo.f53;
         r.drawOffset[2] = p->renderInfo.f55;
-        r.pad2[0] = r.pad2[1] = 0;
+        r.pictureCounter = pictureCounterOf(p->renderInfo);
     }
 
     // copies every creature and dead body in the game's thing table (creatures in the hand stay in it, with
