@@ -32,7 +32,9 @@ namespace patch::unity_bridge {
     // v38 (2026-11-29): the world tooltip DK2 shows when the hand rests on a thing (text, place, box), Header
     // 356 -> 392 bytes, text at c_tooltipTextOffset
     // v39 (2026-11-29): the height of the font DK2 draws the tooltip with, Header 392 -> 396 bytes
-    constexpr uint32_t c_version = 39;
+    // v40 (2026-11-29): the icons DK2 draws above creatures, traps and doors (health ring, level, mood, job ...),
+    // MoodIcon table at c_moodIconsOffset, Header 396 -> 408 bytes
+    constexpr uint32_t c_version = 40;
 
     // fixed places in the block after the header
     constexpr uint32_t c_tooltipTextOffset = 2048;  // v38: wchar_t[c_maxTooltipText], Header::tooltipLength used
@@ -58,6 +60,9 @@ namespace patch::unity_bridge {
     // v20: Room[roomsCount]; v24: moved from +768 KB, the bigger objects (84 bytes x 4096) end at +848 KB
     constexpr uint32_t c_roomsOffset = 3 * 1024 * 1024 + 848 * 1024;
     constexpr uint32_t c_maxRooms = 4096;  // the size of the game's thing table, so every room fits
+    // v40: MoodIcon[moodIconsCount], after the rooms (they end at 3 MB + 912 KB)
+    constexpr uint32_t c_moodIconsOffset = 3 * 1024 * 1024 + 912 * 1024;
+    constexpr uint32_t c_maxMoodIcons = 1024;  // more in one frame are counted in Header::moodIconsDropped
     constexpr uint32_t c_bendOffset = 4 * 1024 * 1024;  // TileBend[mapHeight][mapWidth], row by row like the tiles
     constexpr uint32_t c_maxBendTiles = 32768;  // a bigger map gets no TileBend table (BS_MapTooBig)
 
@@ -260,6 +265,57 @@ namespace patch::unity_bridge {
         // maxHeight byte of its FONT_INGAME<size>.bf4 header, different for every size (36 px -> 63). 0 = none.
         // Written every frame in a level, also when no tooltip shows
         int32_t tooltipFontHeight;
+        // v40: the icons DK2 drew above things since the previous frame was written (MyMoodRender,
+        // Research\Creature-Icons.md): MoodIcon records at c_moodIconsOffset, in DK2's drawing order
+        uint32_t moodIconsCount;
+        uint32_t moodIconsDropped;  // icons past c_maxMoodIcons (left out)
+        uint32_t moodIconsUnknown;  // icons whose picture is not one of the mood pictures (MoodIcon::set = 255)
+    };
+
+    // MoodIcon::drawKind: how DK2 drew it
+    enum MoodDrawKind : uint8_t {
+        MD_Picture = 0,  // CPCEngineInterface::createMesh with the mood render info: a picture facing the camera
+                         // (or the Dollar 3D model, set 8)
+        MD_Pie = 1,  // CRenderInfo_sub_595990: the level disc drawn as a part of a circle, from pieFrom to pieTo
+    };
+
+    // v40: one icon DK2 drew above a thing this frame (Research\Creature-Icons.md). Copied when DK2 hands it to the
+    // engine, so only things DK2 itself draws on its screen have icons
+    struct MoodIcon {
+        // MyMoodRender +0x25 / +0x31: the thing's position and last position with the icon's height above it added
+        // (MyMoodRender::sub_5955C0). 1/4096 of a tile, up = +z like Creature::pos
+        int32_t pos[3];
+        int32_t lastPos[3];
+        uint16_t tagId;  // the thing's CTag::f0_tagId (its creature, trap or door record)
+        uint8_t thingKind;  // CThing::fE_type: 0 creature, 3 trap, 4 door (assumed)
+        uint8_t drawKind;  // MoodDrawKind
+        // which picture: the MyMoodRender set (0 = +0x108 health ring ... 8 = +0x128 Dollar) and the place in it,
+        // matched by the loaded picture's handle (world entry +0xF). 255 = not a mood picture (a trap's or door's own art)
+        uint8_t set;
+        uint8_t index;
+        uint8_t site;  // which of DK2's draw calls it came from (0..8, MoodSite), for checking
+        uint8_t pieFlag;  // MD_Pie: CRenderInfo_sub_595990's 6th argument (1 for the dark layer, 0 for the bright one)
+        uint8_t colour[4];  // render info +0x48..0x4B (MyMoodRender +0x85): the tint, e.g. the owner's colour
+        uint32_t widthScale;  // render info +0x4 (0x200, 0x400 or 0x1000 seen in the code; 4096 = 1.0 assumed)
+        int32_t heightScale;  // render info +0x8
+        int32_t entrySize[2];  // the picture's world entry +0x0 / +0x4 (0x1000, or 0x2000 for Imprison and Objective)
+        uint16_t pieFrom;  // MD_Pie: the 4th and 5th arguments, low 16 bits (2048 = full turn assumed)
+        uint16_t pieTo;
+        uint16_t pictureCounter;  // render info +0x34, like Creature::pictureCounter
+        uint16_t pad;
+    };
+
+    // MoodIcon::site
+    enum MoodSite : uint8_t {
+        MS_TrapDoor = 0,  // 0x59559A MyMoodRender::createMesh_p: a trap's or door's own art
+        MS_Health = 1,  // 0x595980 createMesh_pp: health ring
+        MS_Dollar = 2,  // 0x59624E createMesh: the Dollar model
+        MS_Countdown = 3,  // 0x596302 createMesh: leaving countdown
+        MS_Phase = 4,  // 0x596348 createMesh: mood, anger reason, job or special icon
+        MS_Imprison = 5,  // 0x5963DD createMesh: Imprison marker
+        MS_Objective = 6,  // 0x596834 createMesh_curPl: Objective
+        MS_LevelDark = 7,  // 0x59672F sub_5966B0: level disc, dark layer
+        MS_LevelBright = 8,  // 0x59675A sub_5966B0: level disc, bright layer
     };
 
     // Tile::light: the one steady light the engine gives a tile (CBridge::sub_441CD0, a temporary
@@ -633,7 +689,26 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, tooltipBox) == 372);
     static_assert(offsetof(Header, tooltipDraws) == 388);
     static_assert(offsetof(Header, tooltipFontHeight) == 392);
-    static_assert(sizeof(Header) == 396);
+    static_assert(offsetof(Header, moodIconsCount) == 396);
+    static_assert(offsetof(Header, moodIconsDropped) == 400);
+    static_assert(offsetof(Header, moodIconsUnknown) == 404);
+    static_assert(sizeof(Header) == 408);
+    static_assert(offsetof(MoodIcon, lastPos) == 12);
+    static_assert(offsetof(MoodIcon, tagId) == 24);
+    static_assert(offsetof(MoodIcon, thingKind) == 26);
+    static_assert(offsetof(MoodIcon, drawKind) == 27);
+    static_assert(offsetof(MoodIcon, set) == 28);
+    static_assert(offsetof(MoodIcon, index) == 29);
+    static_assert(offsetof(MoodIcon, site) == 30);
+    static_assert(offsetof(MoodIcon, pieFlag) == 31);
+    static_assert(offsetof(MoodIcon, colour) == 32);
+    static_assert(offsetof(MoodIcon, widthScale) == 36);
+    static_assert(offsetof(MoodIcon, heightScale) == 40);
+    static_assert(offsetof(MoodIcon, entrySize) == 44);
+    static_assert(offsetof(MoodIcon, pieFrom) == 52);
+    static_assert(offsetof(MoodIcon, pieTo) == 54);
+    static_assert(offsetof(MoodIcon, pictureCounter) == 56);
+    static_assert(sizeof(MoodIcon) == 60);
     static_assert(offsetof(Door, tagId) == 12);
     static_assert(offsetof(Door, owner) == 14);
     static_assert(offsetof(Door, direction) == 16);
@@ -771,7 +846,8 @@ namespace patch::unity_bridge {
     static_assert(c_trapsOffset + c_maxTraps * sizeof(Trap) <= c_doorsOffset);
     static_assert(c_doorsOffset + c_maxDoors * sizeof(Door) <= c_objectsOffset);
     static_assert(c_objectsOffset + c_maxObjects * sizeof(Object) <= c_roomsOffset);
-    static_assert(c_roomsOffset + c_maxRooms * sizeof(Room) <= c_bendOffset);
+    static_assert(c_roomsOffset + c_maxRooms * sizeof(Room) <= c_moodIconsOffset);
+    static_assert(c_moodIconsOffset + c_maxMoodIcons * sizeof(MoodIcon) <= c_bendOffset);
     static_assert(c_bendOffset + c_maxBendTiles * sizeof(TileBend) <= c_mappingSize);
 
     // called once per frame from engine_drawScene. does nothing unless flame:unity-bridge is set

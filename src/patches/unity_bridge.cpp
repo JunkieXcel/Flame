@@ -948,6 +948,143 @@ namespace {
         return true;
     }
 
+    // v40: the icons above things (Header::moodIconsCount, Research\Creature-Icons.md). DK2 draws them from
+    // CPCEngineInterface::createMeshWtihMood through MyMoodRender::createMesh_p (its one call, at 0x599C4D, is
+    // redirected so the hooks know whose icons they are), which hands each icon to the engine at seven
+    // CPCEngineInterface::createMesh calls and draws the level disc with two CRenderInfo_sub_595990 calls. Each of
+    // those nine calls is redirected through a hook that copies what is drawn, then calls the original unchanged
+    const uintptr_t c_moodThingSite = 0x599C4D;
+    const uintptr_t c_moodThingOriginal = 0x5953D0;  // MyMoodRender::createMesh_p
+    const uintptr_t c_engineCreateMesh = 0x59B880;  // CPCEngineInterface::createMesh
+    const uintptr_t c_pieOriginal = 0x595990;  // CRenderInfo_sub_595990
+    const uintptr_t c_moodMeshSites[] = {0x59559A, 0x595980, 0x59624E, 0x596302, 0x596348, 0x5963DD, 0x596834};
+    const uintptr_t c_moodPieSites[] = {0x59672F, 0x59675A};  // MS_LevelDark, MS_LevelBright
+    // the MyMoodRender picture sets (loadMoods 0x596850): pointer at this offset, entries of 27 bytes
+    const uint32_t c_moodSetOffsets[] = {0x108, 0x10C, 0x110, 0x114, 0x118, 0x11C, 0x120, 0x124, 0x128};
+    const uint8_t c_moodSetCounts[] = {6, 10, 10, 3, 6, 11, 10, 11, 1};
+    const uint32_t c_moodRenderInfoOffset = 0x3D;  // the MyMoodRender's own CRenderInfo, passed to every draw
+
+    typedef int (__thiscall *MoodThingFn)(void *self, void *thing, int time);
+    typedef void (__thiscall *EngineCreateMeshFn)(void *self, void *ri, void *lastPos, void *pos, void *a, void *b,
+                                                   void *thing);
+    typedef void *(__stdcall *PieFn)(void *ri, void *lastPos, void *pos, uint32_t from, uint32_t to, int flag,
+                                     int time);
+
+    dk2::CPhysicalThing *g_moodThing = nullptr;  // the thing createMesh_p is drawing the icons of
+    patch::unity_bridge::MoodIcon g_moodIcons[patch::unity_bridge::c_maxMoodIcons] = {};
+    uint32_t g_moodCount = 0;  // since the last frame was written
+    uint32_t g_moodDropped = 0;
+    uint32_t g_moodUnknown = 0;
+
+    // which picture set and place the render info's current world entry is, by the loaded picture's handle
+    void matchMoodPicture(const uint8_t *mood, const uint8_t *entry, uint8_t &set, uint8_t &index) {
+        set = 255;
+        index = 255;
+        if (!entry) return;
+        uint32_t handle = *(const uint32_t *) (entry + 0xF);
+        for (int s = 0; s < 9; ++s) {
+            const uint8_t *arr = *(const uint8_t *const *) (mood + c_moodSetOffsets[s]);
+            if (!arr) continue;
+            for (int i = 0; i < c_moodSetCounts[s]; ++i) {
+                if (*(const uint32_t *) (arr + i * 27 + 0xF) == handle) {
+                    set = (uint8_t) s;
+                    index = (uint8_t) i;
+                    return;
+                }
+            }
+        }
+    }
+
+    void recordMood(uint8_t site, uint8_t drawKind, void *riPtr, const void *lastPos, const void *pos,
+                    uint16_t pieFrom, uint16_t pieTo, uint8_t pieFlag) {
+        using namespace patch::unity_bridge;
+        if (!g_header || !riPtr || !g_moodThing) return;
+        if (g_moodCount >= c_maxMoodIcons) {
+            g_moodDropped++;
+            return;
+        }
+        auto *ri = (dk2::CRenderInfo *) riPtr;
+        const uint8_t *raw = (const uint8_t *) riPtr;
+        const uint8_t *mood = raw - c_moodRenderInfoOffset;
+        MoodIcon &r = g_moodIcons[g_moodCount++];
+        r = MoodIcon{};
+        for (int i = 0; i < 3; ++i) {
+            r.pos[i] = pos ? ((const int32_t *) pos)[i] : 0;
+            r.lastPos[i] = lastPos ? ((const int32_t *) lastPos)[i] : r.pos[i];
+        }
+        r.tagId = g_moodThing->f0_tagId;
+        r.thingKind = (uint8_t) g_moodThing->fE_type;
+        r.drawKind = drawKind;
+        const uint8_t *entry = (const uint8_t *) ri->pWorldEntry;
+        matchMoodPicture(mood, entry, r.set, r.index);
+        if (r.set == 255) g_moodUnknown++;
+        r.site = site;
+        r.pieFlag = pieFlag;
+        for (int i = 0; i < 4; ++i) r.colour[i] = raw[0x48 + i];
+        r.widthScale = ri->_widthScale;
+        r.heightScale = (int32_t) ri->_heightScale;
+        if (entry) {
+            r.entrySize[0] = *(const int32_t *) (entry + 0x0);
+            r.entrySize[1] = *(const int32_t *) (entry + 0x4);
+        }
+        r.pieFrom = pieFrom;
+        r.pieTo = pieTo;
+        r.pictureCounter = pictureCounterOf(*ri);
+    }
+
+    // __fastcall: ecx = the MyMoodRender, edx unused, two arguments on the stack like the original's ret 8
+    int __fastcall moodThingHook(void *self, void *, void *thing, int time) {
+        dk2::CPhysicalThing *previous = g_moodThing;
+        g_moodThing = (dk2::CPhysicalThing *) thing;
+        int result = ((MoodThingFn) c_moodThingOriginal)(self, thing, time);
+        g_moodThing = previous;
+        return result;
+    }
+
+    // __fastcall: ecx = the CPCEngineInterface, edx unused, six arguments on the stack like the original's ret 0x18
+    template<uint8_t Site>
+    void __fastcall moodMeshHook(void *self, void *, void *ri, void *lastPos, void *pos, void *a, void *b,
+                                 void *thing) {
+        recordMood(Site, patch::unity_bridge::MD_Picture, ri, lastPos, pos, 0, 0, 0);
+        ((EngineCreateMeshFn) c_engineCreateMesh)(self, ri, lastPos, pos, a, b, thing);
+    }
+
+    // __stdcall like the original (its caller puts the MyMoodRender in ecx, which it doesn't use)
+    template<uint8_t Site>
+    void *__stdcall moodPieHook(void *ri, void *lastPos, void *pos, uint32_t from, uint32_t to, int flag, int time) {
+        recordMood(Site, patch::unity_bridge::MD_Pie, ri, lastPos, pos, (uint16_t) from, (uint16_t) to,
+                   (uint8_t) flag);
+        return ((PieFn) c_pieOriginal)(ri, lastPos, pos, from, to, flag, time);
+    }
+
+    void writeMoodIcons(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        uint32_t count = inLevel ? g_moodCount : 0;
+        if (count) memcpy((uint8_t *) &h + c_moodIconsOffset, g_moodIcons, count * sizeof(MoodIcon));
+        h.moodIconsCount = count;
+        h.moodIconsDropped = g_moodDropped;
+        h.moodIconsUnknown = g_moodUnknown;
+        g_moodCount = 0;
+        g_moodDropped = 0;
+        g_moodUnknown = 0;
+    }
+
+    void hookMoodIcons() {
+        using namespace patch::unity_bridge;
+        if (!redirectCall(c_moodThingSite, c_moodThingOriginal, (void *) &moodThingHook)) return;
+        void *meshHooks[] = {
+                (void *) &moodMeshHook<MS_TrapDoor>, (void *) &moodMeshHook<MS_Health>,
+                (void *) &moodMeshHook<MS_Dollar>, (void *) &moodMeshHook<MS_Countdown>,
+                (void *) &moodMeshHook<MS_Phase>, (void *) &moodMeshHook<MS_Imprison>,
+                (void *) &moodMeshHook<MS_Objective>,
+        };
+        int hooked = 0;
+        for (int i = 0; i < 7; ++i) hooked += redirectCall(c_moodMeshSites[i], c_engineCreateMesh, meshHooks[i]);
+        hooked += redirectCall(c_moodPieSites[0], c_pieOriginal, (void *) &moodPieHook<MS_LevelDark>);
+        hooked += redirectCall(c_moodPieSites[1], c_pieOriginal, (void *) &moodPieHook<MS_LevelBright>);
+        patch::log::dbg("unity-bridge: copying the icons above things (%d of 9 draw calls)", hooked);
+    }
+
 }
 
 void patch::unity_bridge::write_frame() {
@@ -1001,6 +1138,7 @@ void patch::unity_bridge::write_frame() {
     writeCreatures(h, inLevel);
     writeTraps(h, inLevel);
     writeDoors(h, inLevel);
+    writeMoodIcons(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
     h.ambient[1] = dk2::g_vec_760A98.y;
     h.ambient[2] = dk2::g_vec_760A98.z;
@@ -1077,6 +1215,7 @@ void patch::unity_bridge::init() {
         patch::log::dbg("unity-bridge: counting DK2's hand-thing draws");
     if (redirectCall(c_tooltipBoxSite, c_tooltipBoxOriginal, (void *) &tooltipBoxHook))
         patch::log::dbg("unity-bridge: watching DK2's world tooltip box");
+    hookMoodIcons();
 }
 
 void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y) {
