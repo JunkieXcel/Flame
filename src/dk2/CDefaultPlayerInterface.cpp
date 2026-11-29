@@ -20,6 +20,7 @@
 #include "patches/gui_upload_once.h"
 #include "patches/logging.h"
 #include "patches/micro_patches.h"
+#include "patches/unity_bridge.h"
 #include "tools/bug_hunter.h"
 #include "tools/flame_config.h"
 #include <chrono>
@@ -798,6 +799,7 @@ int dk2::CDefaultPlayerInterface::sub_42C7D0(int a2_width, int a3_height, int a4
 }
 
 void dk2::CDefaultPlayerInterface::sub_42CEE0(RtGuiView *view, int a3_x, int a4_y, int a5) {
+    patch::unity_bridge::onViewDrawn(this, view, a3_x, a4_y);  // v38: keeps the world tooltip for Unity
     patch::gui_upload_once::ScopedTimer timer(patch::gui_upload_once::GT_Draw);
     patch::gui_upload_once::flushView(this, view);
     const uint8_t *blankTiles = patch::gui_upload_once::blankTiles(view);  // after the upload that updates it
