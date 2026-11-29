@@ -29,6 +29,7 @@
 #include "dk2/world/map/MyMapElement.h"
 #include "dk2/entities/data/MyTerrainDataObj.h"
 #include "dk2/utils/MyCameraState.h"
+#include "dk2/text/textmap/font/MyTextFont.h"
 #include "dk2_globals.h"
 #include "dk2_functions.h"
 #include "patches/logging.h"
@@ -1024,6 +1025,9 @@ void patch::unity_bridge::write_frame() {
     } else {
         h.tooltipLength = 0;
     }
+    // the font pointer gui_scale.cpp also uses for FontObj_3 (not declared in the dkii api)
+    dk2::MyTextFont *font3 = player ? *(dk2::MyTextFont **) 0x00741560 : nullptr;
+    h.tooltipFontHeight = font3 ? font3->getMaxHeight() : 0;
     if (player) {
         dk2::ObjUnderHand &hand = player->_underHand;
         h.handX = (int32_t) hand.x;
