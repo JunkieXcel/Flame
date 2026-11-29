@@ -98,6 +98,36 @@ namespace {
     }
     bool g_bendDirty = false;  // g_bend differs from the block
 
+    // v38: the world tooltip (Header::tooltipShown). CDefaultPlayerInterface::sub_42E590 draws the box with
+    // sub_411D00 (its one call at 0x42E933 is redirected through tooltipBoxHook), then the text view _tooltip with
+    // sub_42CEE0, which Flame replaces and which calls onViewDrawn. Tooltip id +0x48FB == -1 = the world tooltip,
+    // built in g_wchar_buf; any other id is a panel button's help text (left out)
+    const uintptr_t c_tooltipBoxSite = 0x42E933;
+    const uintptr_t c_tooltipBoxOriginal = 0x411D00;
+    typedef void (__thiscall *TooltipBoxFn)(void *self, int a, int b, int c, int d, uint8_t e);
+    uint32_t g_tooltipDraws = 0;  // since the last frame was written
+    uint32_t g_tooltipLength = 0;
+    uint16_t g_tooltipText[patch::unity_bridge::c_maxTooltipText] = {};
+    int32_t g_tooltipTextPos[2] = {};
+    int32_t g_tooltipBox[4] = {};
+    int32_t g_pendingBox[4] = {};  // the last world tooltip box, taken over when its text is drawn
+
+    bool isWorldTooltip(const void *playerInterface) {
+        return *(const int32_t *) ((const char *) playerInterface + 0x48FB) == -1;
+    }
+
+    // __fastcall: ecx = this, edx unused, five numbers on the stack (the byte pushed as 4 bytes), cleaned by the
+    // callee like the original's ret 0x14
+    void __fastcall tooltipBoxHook(void *self, void *, int a, int b, int c, int d, uint8_t e) {
+        if (g_header && isWorldTooltip(self)) {
+            g_pendingBox[0] = a;
+            g_pendingBox[1] = b;
+            g_pendingBox[2] = c;
+            g_pendingBox[3] = d;
+        }
+        ((TooltipBoxFn) c_tooltipBoxOriginal)(self, a, b, c, d, e);
+    }
+
     // the tile's steady light, decided the way CBridge::sub_441CD0 does
     uint8_t tileLight(dk2::MyMapElement &e, int x, int y) {
         using namespace patch::unity_bridge;
@@ -983,6 +1013,17 @@ void patch::unity_bridge::write_frame() {
     h.handTopTag = 0;
     h.handTopDrawn = (player && g_handDrawCalls != 0) ? 1 : 0;
     g_handDrawCalls = 0;
+    h.tooltipShown = (player && g_tooltipDraws != 0) ? 1 : 0;
+    h.tooltipDraws = g_tooltipDraws;
+    g_tooltipDraws = 0;
+    if (h.tooltipShown) {
+        h.tooltipLength = g_tooltipLength;
+        memcpy((char *) &h + c_tooltipTextOffset, g_tooltipText, g_tooltipLength * sizeof(uint16_t));
+        for (int i = 0; i < 2; ++i) h.tooltipTextPos[i] = g_tooltipTextPos[i];
+        for (int i = 0; i < 4; ++i) h.tooltipBox[i] = g_tooltipBox[i];
+    } else {
+        h.tooltipLength = 0;
+    }
     if (player) {
         dk2::ObjUnderHand &hand = player->_underHand;
         h.handX = (int32_t) hand.x;
@@ -1030,4 +1071,20 @@ void patch::unity_bridge::init() {
     if (!*o_unityBridge) return;
     if (redirectCall(c_handDrawSite, c_handDrawOriginal, (void *) &handDrawHook))
         patch::log::dbg("unity-bridge: counting DK2's hand-thing draws");
+    if (redirectCall(c_tooltipBoxSite, c_tooltipBoxOriginal, (void *) &tooltipBoxHook))
+        patch::log::dbg("unity-bridge: watching DK2's world tooltip box");
+}
+
+void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y) {
+    if (!g_header || !playerInterface) return;
+    auto *player = (dk2::CDefaultPlayerInterface *) playerInterface;
+    if (view != &player->_tooltip || !isWorldTooltip(playerInterface)) return;
+    uint32_t length = 0;
+    while (length < c_maxTooltipText && dk2::g_wchar_buf[length] != 0) ++length;
+    memcpy(g_tooltipText, dk2::g_wchar_buf, length * sizeof(uint16_t));
+    g_tooltipLength = length;
+    g_tooltipTextPos[0] = x;
+    g_tooltipTextPos[1] = y;
+    for (int i = 0; i < 4; ++i) g_tooltipBox[i] = g_pendingBox[i];
+    g_tooltipDraws++;
 }

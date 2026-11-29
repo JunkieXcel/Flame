@@ -29,9 +29,13 @@ namespace patch::unity_bridge {
     // v36 (2026-11-28): the doors (Door table after the traps), Header 348 -> 356 bytes
     // v37 (2026-11-28): the texture DK2 swaps in on each trap and door (blueprint blue/red), Trap pad slot (same
     // size), Door 84 -> 88 bytes
-    constexpr uint32_t c_version = 37;
+    // v38 (2026-11-29): the world tooltip DK2 shows when the hand rests on a thing (text, place, box), Header
+    // 356 -> 392 bytes, text at c_tooltipTextOffset
+    constexpr uint32_t c_version = 38;
 
     // fixed places in the block after the header
+    constexpr uint32_t c_tooltipTextOffset = 2048;  // v38: wchar_t[c_maxTooltipText], Header::tooltipLength used
+    constexpr uint32_t c_maxTooltipText = 512;  // the size of g_wchar_buf, where DK2 builds the text
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
     constexpr uint32_t c_terrainLightsOffset = 5120;  // TerrainLight[256]: the light each terrain type gives a tile
     constexpr uint32_t c_tilesOffset = 8192;  // Tile[mapHeight][mapWidth], row by row (y outer, x inner)
@@ -241,6 +245,16 @@ namespace patch::unity_bridge {
         // c_doorsOffset, copied every frame
         uint32_t doorsCount;
         uint32_t doorsState;  // DoorsState of this frame
+        // v38: the world tooltip (read 2026-11-29, Research\World-Tooltips.md). CDefaultPlayerInterface::sub_42E590
+        // draws it after DK2's own hover delay and only with World Tooltips on: the text that sub_42D4A0 built in
+        // g_wchar_buf when the tooltip id (+0x48FB) is -1 (other ids are panel button help, left out). It puts the
+        // _tooltip text view on the screen with sub_42CEE0 (counted here) after a box with sub_411D00 (redirected at
+        // 0x42E933). Screen pixels like mouseX/Y
+        uint32_t tooltipShown;  // 1 if DK2 drew the world tooltip since the previous frame was written
+        uint32_t tooltipLength;  // characters of text at c_tooltipTextOffset (UTF-16, no ending 0), valid when shown
+        int32_t tooltipTextPos[2];  // where the text view's top-left corner went (sub_42CEE0 x, y)
+        int32_t tooltipBox[4];  // the box DK2 drew behind it: sub_411D00's four numbers (assumed left, top, right, bottom)
+        uint32_t tooltipDraws;  // times the text was drawn since the previous frame (for checking, expected 0 or 1)
     };
 
     // Tile::light: the one steady light the engine gives a tile (CBridge::sub_441CD0, a temporary
@@ -608,7 +622,12 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, trapsMismatch) == 344);
     static_assert(offsetof(Header, doorsCount) == 348);
     static_assert(offsetof(Header, doorsState) == 352);
-    static_assert(sizeof(Header) == 356);
+    static_assert(offsetof(Header, tooltipShown) == 356);
+    static_assert(offsetof(Header, tooltipLength) == 360);
+    static_assert(offsetof(Header, tooltipTextPos) == 364);
+    static_assert(offsetof(Header, tooltipBox) == 372);
+    static_assert(offsetof(Header, tooltipDraws) == 388);
+    static_assert(sizeof(Header) == 392);
     static_assert(offsetof(Door, tagId) == 12);
     static_assert(offsetof(Door, owner) == 14);
     static_assert(offsetof(Door, direction) == 16);
@@ -736,7 +755,8 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Light, meshOffset) == 38);
     static_assert(offsetof(Light, linkTile) == 44);
     static_assert(sizeof(Light) == 48);
-    static_assert(sizeof(Header) <= c_terrainFlagsOffset);
+    static_assert(sizeof(Header) <= c_tooltipTextOffset);
+    static_assert(c_tooltipTextOffset + c_maxTooltipText * sizeof(uint16_t) <= c_terrainFlagsOffset);
     static_assert(c_terrainFlagsOffset + 256 * sizeof(uint32_t) <= c_terrainLightsOffset);
     static_assert(c_terrainLightsOffset + 256 * sizeof(TerrainLight) <= c_tilesOffset);
     static_assert(c_tilesOffset + c_maxMapSide * c_maxMapSide * sizeof(Tile) <= c_creaturesOffset);
@@ -754,6 +774,10 @@ namespace patch::unity_bridge {
     // called once at startup (flame_main): redirects DK2's call that draws the thing in the hand through a counter
     // (Header::handTopDrawn). does nothing unless flame:unity-bridge is set
     void init();
+
+    // v38: called by CDefaultPlayerInterface::sub_42CEE0 (Flame's copy) whenever DK2 puts a text view on the screen.
+    // keeps the world tooltip's text and place for the next frame. does nothing unless the bridge is open
+    void onViewDrawn(void *playerInterface, void *view, int x, int y);
 
 }
 
