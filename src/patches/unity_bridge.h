@@ -31,7 +31,8 @@ namespace patch::unity_bridge {
     // size), Door 84 -> 88 bytes
     // v38 (2026-11-29): the world tooltip DK2 shows when the hand rests on a thing (text, place, box), Header
     // 356 -> 392 bytes, text at c_tooltipTextOffset
-    constexpr uint32_t c_version = 38;
+    // v39 (2026-11-29): the height of the font DK2 draws the tooltip with, Header 392 -> 396 bytes
+    constexpr uint32_t c_version = 39;
 
     // fixed places in the block after the header
     constexpr uint32_t c_tooltipTextOffset = 2048;  // v38: wchar_t[c_maxTooltipText], Header::tooltipLength used
@@ -255,6 +256,10 @@ namespace patch::unity_bridge {
         int32_t tooltipTextPos[2];  // where the text view's top-left corner went (sub_42CEE0 x, y)
         int32_t tooltipBox[4];  // the box DK2 drew behind it: sub_411D00's four numbers (assumed left, top, right, bottom)
         uint32_t tooltipDraws;  // times the text was drawn since the previous frame (for checking, expected 0 or 1)
+        // v39: MyTextFont::getMaxHeight of the font sub_42E590 prints with (FontObj_3's font, global 0x741560): the
+        // maxHeight byte of its FONT_INGAME<size>.bf4 header, different for every size (36 px -> 63). 0 = none.
+        // Written every frame in a level, also when no tooltip shows
+        int32_t tooltipFontHeight;
     };
 
     // Tile::light: the one steady light the engine gives a tile (CBridge::sub_441CD0, a temporary
@@ -627,7 +632,8 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, tooltipTextPos) == 364);
     static_assert(offsetof(Header, tooltipBox) == 372);
     static_assert(offsetof(Header, tooltipDraws) == 388);
-    static_assert(sizeof(Header) == 392);
+    static_assert(offsetof(Header, tooltipFontHeight) == 392);
+    static_assert(sizeof(Header) == 396);
     static_assert(offsetof(Door, tagId) == 12);
     static_assert(offsetof(Door, owner) == 14);
     static_assert(offsetof(Door, direction) == 16);
