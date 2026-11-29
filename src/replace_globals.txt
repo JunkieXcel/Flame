@@ -433,6 +433,9 @@
 # MySnd_ListThread
 0060D630 void MySnd_ListThread::destructor()
 
+# MyUnk674208
+006173D0 uint32_t MyUnk674208::sub_6173D0(uint32_t, int *)
+
 # MyUnk67457C
 0061C090 int MyUnk67457C::sub_61C090()
 
