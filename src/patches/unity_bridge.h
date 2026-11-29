@@ -34,9 +34,13 @@ namespace patch::unity_bridge {
     // v39 (2026-11-29): the height of the font DK2 draws the tooltip with, Header 392 -> 396 bytes
     // v40 (2026-11-29): the icons DK2 draws above creatures, traps and doors (health ring, level, mood, job ...),
     // MoodIcon table at c_moodIconsOffset, Header 396 -> 408 bytes
-    constexpr uint32_t c_version = 40;
+    // v41 (2026-11-29): the small icons DK2 draws beside the hand (things in the hand, action icon, No_Go), HandIcon
+    // table at c_handIconsOffset, Header 408 -> 416 bytes
+    constexpr uint32_t c_version = 41;
 
     // fixed places in the block after the header
+    constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
+    constexpr uint32_t c_maxHandIcons = 32;  // more in one frame are counted in Header::handIconsDropped
     constexpr uint32_t c_tooltipTextOffset = 2048;  // v38: wchar_t[c_maxTooltipText], Header::tooltipLength used
     constexpr uint32_t c_maxTooltipText = 512;  // the size of g_wchar_buf, where DK2 builds the text
     constexpr uint32_t c_terrainFlagsOffset = 4096;  // uint32_t[256]: MyTerrainDataObj::_flags of each terrain type
@@ -270,6 +274,36 @@ namespace patch::unity_bridge {
         uint32_t moodIconsCount;
         uint32_t moodIconsDropped;  // icons past c_maxMoodIcons (left out)
         uint32_t moodIconsUnknown;  // icons whose picture is not one of the mood pictures (MoodIcon::set = 255)
+        // v41: the small icons DK2 drew beside the hand since the previous frame was written
+        // (CDefaultPlayerInterface::sub_40CAE0, Research\Hand-Indicator.md): HandIcon records at c_handIconsOffset,
+        // in DK2's drawing order (later ones on top)
+        uint32_t handIconsCount;
+        uint32_t handIconsDropped;  // icons past c_maxHandIcons (left out)
+    };
+
+    // HandIcon::kind: which picture
+    enum HandIconKind : uint8_t {
+        HK_Thing = 0,  // the icon of the thing in the hand (its creature or object type's art), HandIcon::tagId/typeId
+        HK_Indicator = 1,  // one of the 13 gui\cursors\I-* pictures, HandIcon::index (0 Dig, 1 Dismiss, 2 Kill,
+                           // 3 Lv_up, 4 Max_Lv, 5 No_Go, 6 Place_Door, 7 Place_Room, 8 Place_Trap, 9 Query,
+                           // 10 Resurrect, 11 Sell, 12 Transfer)
+        HK_Other = 2,  // anything else drawn there (e.g. the more-than-8 icon), HandIcon::pictureHandle for checking
+    };
+
+    // v41: one icon DK2 drew beside the hand this frame. Every one is a CBridge::v_f5C_createMeshAt(x, y, 1, ri)
+    // call made while DK2 is inside sub_40CAE0
+    struct HandIcon {
+        int32_t x;  // createMeshAt's first two arguments: screen pixels, like Header::mouseX/Y (assumed the top-left)
+        int32_t y;
+        uint32_t widthScale;  // render info +0x4 / +0x8 (DK2 sets both to 0x20 = 32 for these)
+        int32_t heightScale;
+        uint32_t pictureHandle;  // the loaded picture's handle (world entry +0xF), for checking
+        uint16_t tagId;  // HK_Thing: the thing in the hand (CTag::f0_tagId), else 0
+        uint8_t kind;  // HandIconKind
+        uint8_t index;  // HK_Indicator: the I-* picture (0..12); HK_Thing: the slot beside the hand (0..7)
+        uint8_t thingKind;  // HK_Thing: CThing::fE_type (0 creature, 2 object), else 255
+        uint8_t typeId;  // HK_Thing: CCreature::typeId or CObject::typeId, else 0
+        uint8_t pad[2];
     };
 
     // MoodIcon::drawKind: how DK2 drew it
@@ -692,7 +726,19 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, moodIconsCount) == 396);
     static_assert(offsetof(Header, moodIconsDropped) == 400);
     static_assert(offsetof(Header, moodIconsUnknown) == 404);
-    static_assert(sizeof(Header) == 408);
+    static_assert(offsetof(Header, handIconsCount) == 408);
+    static_assert(offsetof(Header, handIconsDropped) == 412);
+    static_assert(sizeof(Header) == 416);
+    static_assert(sizeof(Header) <= c_handIconsOffset);
+    static_assert(offsetof(HandIcon, widthScale) == 8);
+    static_assert(offsetof(HandIcon, pictureHandle) == 16);
+    static_assert(offsetof(HandIcon, tagId) == 20);
+    static_assert(offsetof(HandIcon, kind) == 22);
+    static_assert(offsetof(HandIcon, index) == 23);
+    static_assert(offsetof(HandIcon, thingKind) == 24);
+    static_assert(offsetof(HandIcon, typeId) == 25);
+    static_assert(sizeof(HandIcon) == 28);
+    static_assert(c_handIconsOffset + c_maxHandIcons * sizeof(HandIcon) <= c_tooltipTextOffset);
     static_assert(offsetof(MoodIcon, lastPos) == 12);
     static_assert(offsetof(MoodIcon, tagId) == 24);
     static_assert(offsetof(MoodIcon, thingKind) == 26);

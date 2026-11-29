@@ -1085,6 +1085,134 @@ namespace {
         patch::log::dbg("unity-bridge: copying the icons above things (%d of 9 draw calls)", hooked);
     }
 
+    // v41: the small icons beside the hand (Header::handIconsCount, Research\Hand-Indicator.md). DK2 draws them in
+    // CDefaultPlayerInterface::sub_40CAE0 (its one call, at 0x404D88, is redirected so the hook below knows it is
+    // running), one per thing in the hand through sub_40D450 (its two calls, at 0x40D10E and 0x40D1B6, are
+    // redirected to know which thing), every picture with CBridge::v_f5C_createMeshAt. That method has one slot in
+    // CBridge's vtable and is called through it, so the slot is pointed at a hook that copies the draws made while
+    // sub_40CAE0 runs, then calls the original unchanged
+    const uintptr_t c_handIndicatorSite = 0x404D88;
+    const uintptr_t c_handIndicatorOriginal = 0x40CAE0;  // CDefaultPlayerInterface::sub_40CAE0
+    const uintptr_t c_handThingIconSites[] = {0x40D10E, 0x40D1B6};
+    const uintptr_t c_handThingIconOriginal = 0x40D450;  // CDefaultPlayerInterface::sub_40D450
+    const uintptr_t c_createMeshAtSlot = 0x66CC94 + 0x5C;  // CBridge::vftable entry
+    const uintptr_t c_createMeshAtOriginal = 0x440FF0;  // CBridge::v_f5C_createMeshAt
+    // the 13 gui\cursors\I-* pictures loaded by sub_40C710: pointer to 13 world entries of 27 bytes
+    const uintptr_t c_handIndicatorEntries = 0x6CE958;
+    const int c_handIndicatorCount = 13;
+
+    typedef void (__thiscall *HandIndicatorFn)(void *self, int x, int y);
+    typedef void (__thiscall *HandThingIconFn)(void *self, void *thing, int x, int y, int slot);
+    typedef void (__thiscall *CreateMeshAtFn)(void *self, int x, int y, int a, void *ri);
+
+    int g_handIndicatorDepth = 0;  // > 0 while sub_40CAE0 runs
+    dk2::CThing *g_handIconThing = nullptr;  // the thing sub_40D450 is drawing the icon of
+    int g_handIconSlot = 0;
+    patch::unity_bridge::HandIcon g_handIcons[patch::unity_bridge::c_maxHandIcons] = {};
+    uint32_t g_handIconCount = 0;  // since the last frame was written
+    uint32_t g_handIconDropped = 0;
+
+    void recordHandIcon(int x, int y, void *riPtr) {
+        using namespace patch::unity_bridge;
+        if (!g_header || !riPtr) return;
+        if (g_handIconCount >= c_maxHandIcons) {
+            g_handIconDropped++;
+            return;
+        }
+        auto *ri = (dk2::CRenderInfo *) riPtr;
+        HandIcon &r = g_handIcons[g_handIconCount++];
+        r = HandIcon{};
+        r.x = x;
+        r.y = y;
+        r.widthScale = ri->_widthScale;
+        r.heightScale = (int32_t) ri->_heightScale;
+        r.thingKind = 255;
+        r.kind = HK_Other;
+        const uint8_t *entry = (const uint8_t *) ri->pWorldEntry;
+        if (entry) r.pictureHandle = *(const uint32_t *) (entry + 0xF);
+        const uint8_t *indicators = *(const uint8_t *const *) c_handIndicatorEntries;
+        if (entry && indicators) {
+            for (int i = 0; i < c_handIndicatorCount; ++i) {
+                if (*(const uint32_t *) (indicators + i * 27 + 0xF) == r.pictureHandle) {
+                    r.kind = HK_Indicator;
+                    r.index = (uint8_t) i;
+                    return;
+                }
+            }
+        }
+        if (g_handIconThing) {
+            dk2::CThing *thing = g_handIconThing;
+            r.kind = HK_Thing;
+            r.index = (uint8_t) g_handIconSlot;
+            r.tagId = thing->f0_tagId;
+            r.thingKind = (uint8_t) thing->fE_type;
+            if (thing->fE_type == 0) r.typeId = ((dk2::CCreature *) thing)->typeId;
+            else if (thing->fE_type == 2) r.typeId = ((dk2::CObject *) thing)->typeId;
+        }
+    }
+
+    // __fastcall: ecx = the player interface, edx unused, x and y on the stack like the original's ret 8
+    void __fastcall handIndicatorHook(void *self, void *, int x, int y) {
+        g_handIndicatorDepth++;
+        ((HandIndicatorFn) c_handIndicatorOriginal)(self, x, y);
+        g_handIndicatorDepth--;
+    }
+
+    // __fastcall: ecx = the player interface, edx unused, four arguments on the stack like the original's ret 0x10
+    void __fastcall handThingIconHook(void *self, void *, void *thing, int x, int y, int slot) {
+        dk2::CThing *previousThing = g_handIconThing;
+        int previousSlot = g_handIconSlot;
+        g_handIconThing = (dk2::CThing *) thing;
+        g_handIconSlot = slot;
+        ((HandThingIconFn) c_handThingIconOriginal)(self, thing, x, y, slot);
+        g_handIconThing = previousThing;
+        g_handIconSlot = previousSlot;
+    }
+
+    // __fastcall: ecx = the CBridge, edx unused, four arguments on the stack like the original's ret 0x10
+    void __fastcall createMeshAtHook(void *self, void *, int x, int y, int a, void *ri) {
+        if (g_handIndicatorDepth > 0) recordHandIcon(x, y, ri);
+        ((CreateMeshAtFn) c_createMeshAtOriginal)(self, x, y, a, ri);
+    }
+
+    void writeHandIcons(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        uint32_t count = inLevel ? g_handIconCount : 0;
+        if (count) memcpy((uint8_t *) &h + c_handIconsOffset, g_handIcons, count * sizeof(HandIcon));
+        h.handIconsCount = count;
+        h.handIconsDropped = g_handIconDropped;
+        g_handIconCount = 0;
+        g_handIconDropped = 0;
+    }
+
+    // points CBridge's createMeshAt vtable slot at the hook, if it still holds the original
+    bool hookCreateMeshAtSlot() {
+        auto *slot = (uintptr_t *) c_createMeshAtSlot;
+        if (*slot != c_createMeshAtOriginal) {
+            patch::log::err("unity-bridge: vtable slot %08X not as expected, left alone", (unsigned) c_createMeshAtSlot);
+            return false;
+        }
+        DWORD old;
+        if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old)) {
+            patch::log::err("unity-bridge: VirtualProtect failed %d", GetLastError());
+            return false;
+        }
+        *slot = (uintptr_t) &createMeshAtHook;
+        VirtualProtect(slot, sizeof(*slot), old, &old);
+        return true;
+    }
+
+    void hookHandIcons() {
+        // the vtable slot last: by then both callers are known to be as expected
+        if (!redirectCall(c_handIndicatorSite, c_handIndicatorOriginal, (void *) &handIndicatorHook)) return;
+        int hooked = 0;
+        for (uintptr_t site : c_handThingIconSites)
+            hooked += redirectCall(site, c_handThingIconOriginal, (void *) &handThingIconHook);
+        bool slot = hookCreateMeshAtSlot();
+        patch::log::dbg("unity-bridge: copying the icons beside the hand (%d of 2 thing calls, slot %d)", hooked,
+                        slot ? 1 : 0);
+    }
+
 }
 
 void patch::unity_bridge::write_frame() {
@@ -1139,6 +1267,7 @@ void patch::unity_bridge::write_frame() {
     writeTraps(h, inLevel);
     writeDoors(h, inLevel);
     writeMoodIcons(h, inLevel);
+    writeHandIcons(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
     h.ambient[1] = dk2::g_vec_760A98.y;
     h.ambient[2] = dk2::g_vec_760A98.z;
@@ -1216,6 +1345,7 @@ void patch::unity_bridge::init() {
     if (redirectCall(c_tooltipBoxSite, c_tooltipBoxOriginal, (void *) &tooltipBoxHook))
         patch::log::dbg("unity-bridge: watching DK2's world tooltip box");
     hookMoodIcons();
+    hookHandIcons();
 }
 
 void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y) {
