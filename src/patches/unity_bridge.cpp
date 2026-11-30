@@ -1104,12 +1104,20 @@ namespace {
     // the 13 gui\cursors\I-* pictures loaded by sub_40C710: pointer to 13 world entries of 27 bytes
     const uintptr_t c_handIndicatorEntries = 0x6CE958;
     const int c_handIndicatorCount = 13;
+    // v43: the digit pictures sub_415650 draws the cost / income number with (Research\Hand-Indicator.md): player
+    // interface +0x12BE (screen width >= 640) or +0x12C6 (narrower) points at 10 world entries of 27 bytes, '0'..'9';
+    // the minus sign is the entry at [+0x12B6] + 0xB2E
+    const uint32_t c_digitEntriesWide = 0x12BE;
+    const uint32_t c_digitEntriesNarrow = 0x12C6;
+    const uint32_t c_minusEntryBase = 0x12B6;
+    const uint32_t c_minusEntryOffset = 0xB2E;
 
     typedef void (__thiscall *HandIndicatorFn)(void *self, int x, int y);
     typedef void (__thiscall *HandThingIconFn)(void *self, void *thing, int x, int y, int slot);
     typedef void (__thiscall *CreateMeshAtFn)(void *self, int x, int y, int a, void *ri);
 
     int g_handIndicatorDepth = 0;  // > 0 while sub_40CAE0 runs
+    const uint8_t *g_handIndicatorSelf = nullptr;  // v43: the player interface sub_40CAE0 runs for
     dk2::CThing *g_handIconThing = nullptr;  // the thing sub_40D450 is drawing the icon of
     int g_handIconSlot = 0;
     patch::unity_bridge::HandIcon g_handIcons[patch::unity_bridge::c_maxHandIcons] = {};
@@ -1137,7 +1145,27 @@ namespace {
         out[i] = '\0';
     }
 
-    void recordHandIcon(int x, int y, void *riPtr) {
+    // v43: the handle (world entry +0xF) of an entry, 0xFFFFFFFF if the pointer is null
+    uint32_t entryHandle(const uint8_t *entry) {
+        return entry ? *(const uint32_t *) (entry + 0xF) : 0xFFFFFFFFu;
+    }
+
+    // v43: which character of the number a picture handle is: 0..9 a digit, 10 the minus sign, -1 neither
+    int digitOf(uint32_t handle) {
+        const uint8_t *self = g_handIndicatorSelf;
+        if (!self) return -1;
+        for (uint32_t field : {c_digitEntriesWide, c_digitEntriesNarrow}) {
+            const uint8_t *digits = *(const uint8_t *const *) (self + field);
+            if (!digits) continue;
+            for (int d = 0; d < 10; ++d)
+                if (entryHandle(digits + d * 27) == handle) return d;
+        }
+        const uint8_t *minusBase = *(const uint8_t *const *) (self + c_minusEntryBase);
+        if (minusBase && entryHandle(minusBase + c_minusEntryOffset) == handle) return 10;
+        return -1;
+    }
+
+    void recordHandIcon(int x, int y, int drawMode, void *riPtr) {
         using namespace patch::unity_bridge;
         if (!g_header || !riPtr) return;
         if (g_handIconCount >= c_maxHandIcons) {
@@ -1155,6 +1183,8 @@ namespace {
         r.heightScale = (int32_t) ri->_heightScale;
         r.thingKind = 255;
         r.kind = HK_Other;
+        r.drawMode = (uint8_t) drawMode;
+        memcpy(r.colour, (const uint8_t *) ri + 0x48, sizeof(r.colour));
         const uint8_t *entry = (const uint8_t *) ri->pWorldEntry;
         if (entry) {
             r.pictureHandle = *(const uint32_t *) (entry + 0xF);
@@ -1170,6 +1200,14 @@ namespace {
                 }
             }
         }
+        if (entry) {
+            int digit = digitOf(r.pictureHandle);
+            if (digit >= 0) {
+                r.kind = HK_Digit;
+                r.index = (uint8_t) digit;
+                return;
+            }
+        }
         if (g_handIconThing) {
             dk2::CThing *thing = g_handIconThing;
             r.kind = HK_Thing;
@@ -1183,9 +1221,12 @@ namespace {
 
     // __fastcall: ecx = the player interface, edx unused, x and y on the stack like the original's ret 8
     void __fastcall handIndicatorHook(void *self, void *, int x, int y) {
+        const uint8_t *previousSelf = g_handIndicatorSelf;
+        g_handIndicatorSelf = (const uint8_t *) self;
         g_handIndicatorDepth++;
         ((HandIndicatorFn) c_handIndicatorOriginal)(self, x, y);
         g_handIndicatorDepth--;
+        g_handIndicatorSelf = previousSelf;
     }
 
     // __fastcall: ecx = the player interface, edx unused, four arguments on the stack like the original's ret 0x10
@@ -1201,7 +1242,7 @@ namespace {
 
     // __fastcall: ecx = the CBridge, edx unused, four arguments on the stack like the original's ret 0x10
     void __fastcall createMeshAtHook(void *self, void *, int x, int y, int a, void *ri) {
-        if (g_handIndicatorDepth > 0) recordHandIcon(x, y, ri);
+        if (g_handIndicatorDepth > 0) recordHandIcon(x, y, a, ri);
         ((CreateMeshAtFn) c_createMeshAtOriginal)(self, x, y, a, ri);
     }
 

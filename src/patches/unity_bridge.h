@@ -38,7 +38,9 @@ namespace patch::unity_bridge {
     // table at c_handIconsOffset, Header 408 -> 416 bytes
     // v42 (2026-11-30): each hand icon's picture name (e.g. gui\creatures\evil\warlock), name table at
     // c_handIconNamesOffset, same sizes otherwise
-    constexpr uint32_t c_version = 42;
+    // v43 (2026-11-30): the cost / income number beside the hand: digit records (HK_Digit) with DK2's colour and
+    // draw mode, HandIcon 28 -> 32 bytes
+    constexpr uint32_t c_version = 43;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -294,6 +296,8 @@ namespace patch::unity_bridge {
                            // 3 Lv_up, 4 Max_Lv, 5 No_Go, 6 Place_Door, 7 Place_Room, 8 Place_Trap, 9 Query,
                            // 10 Resurrect, 11 Sell, 12 Transfer)
         HK_Other = 2,  // anything else drawn there (e.g. the more-than-8 icon), HandIcon::pictureHandle for checking
+        HK_Digit = 3,  // v43: one character of the cost / income number (CDefaultPlayerInterface::sub_415650),
+                       // HandIcon::index 0..9 = that digit, 10 = minus; HandIcon::colour = DK2's colour for it
     };
 
     // v41: one icon DK2 drew beside the hand this frame. Every one is a CBridge::v_f5C_createMeshAt(x, y, 1, ri)
@@ -309,7 +313,12 @@ namespace patch::unity_bridge {
         uint8_t index;  // HK_Indicator: the I-* picture (0..12); HK_Thing: the slot beside the hand (0..7)
         uint8_t thingKind;  // HK_Thing: CThing::fE_type (0 creature, 2 object), else 255
         uint8_t typeId;  // HK_Thing: CCreature::typeId or CObject::typeId, else 0
-        uint8_t pad[2];
+        uint8_t drawMode;  // v43: createMeshAt's third argument (1 for the icons, 2 for the number's digits)
+        uint8_t pad;
+        // v43: render info +0x48..+0x4B as DK2 set them, byte 0 first (sub_415650 copies the number's colour there;
+        // assumed R, G, B, A). Number: 80 FF FF FF = money coming in, FF 80 80 FF = a cost you can afford,
+        // FF 00 00 FF = one you can't (Research\Hand-Indicator.md)
+        uint8_t colour[4];
     };
 
     // MoodIcon::drawKind: how DK2 drew it
@@ -743,7 +752,9 @@ namespace patch::unity_bridge {
     static_assert(offsetof(HandIcon, index) == 23);
     static_assert(offsetof(HandIcon, thingKind) == 24);
     static_assert(offsetof(HandIcon, typeId) == 25);
-    static_assert(sizeof(HandIcon) == 28);
+    static_assert(offsetof(HandIcon, drawMode) == 26);
+    static_assert(offsetof(HandIcon, colour) == 28);
+    static_assert(sizeof(HandIcon) == 32);
     static_assert(c_handIconsOffset + c_maxHandIcons * sizeof(HandIcon) <= c_tooltipTextOffset);
     static_assert(offsetof(MoodIcon, lastPos) == 12);
     static_assert(offsetof(MoodIcon, tagId) == 24);
