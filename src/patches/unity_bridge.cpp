@@ -1332,14 +1332,18 @@ void patch::unity_bridge::write_frame() {
     h.worldPos[2] = camera.arrx3__worldCameraPos.z;
     h.zoom = camera.curZoomLevel;
     h.direction = camera.direction;
-    writeTiles(h, inLevel);
-    writeLights(h, inLevel);
-    writeBend(h, inLevel);
-    writeObjects(h, inLevel);
-    writeRooms(h, inLevel);
-    writeCreatures(h, inLevel);
-    writeTraps(h, inLevel);
-    writeDoors(h, inLevel);
+    // 2026-11-30: the 3D title screen is a real level too (FrontEnd3DLevel, Research\Front-End-3D.md), so its world
+    // (map, lights, objects, rooms ...) is sent as well. Each writer checks the world and map itself. The hand,
+    // tooltip and icons stay level-only: they belong to a player who is playing
+    bool worldShown = inLevel || mainMenu3d;
+    writeTiles(h, worldShown);
+    writeLights(h, worldShown);
+    writeBend(h, worldShown);
+    writeObjects(h, worldShown);
+    writeRooms(h, worldShown);
+    writeCreatures(h, worldShown);
+    writeTraps(h, worldShown);
+    writeDoors(h, worldShown);
     writeMoodIcons(h, inLevel);
     writeHandIcons(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
