@@ -36,7 +36,9 @@ namespace patch::unity_bridge {
     // MoodIcon table at c_moodIconsOffset, Header 396 -> 408 bytes
     // v41 (2026-11-29): the small icons DK2 draws beside the hand (things in the hand, action icon, No_Go), HandIcon
     // table at c_handIconsOffset, Header 408 -> 416 bytes
-    constexpr uint32_t c_version = 41;
+    // v42 (2026-11-30): each hand icon's picture name (e.g. gui\creatures\evil\warlock), name table at
+    // c_handIconNamesOffset, same sizes otherwise
+    constexpr uint32_t c_version = 42;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -67,6 +69,10 @@ namespace patch::unity_bridge {
     // v40: MoodIcon[moodIconsCount], after the rooms (they end at 3 MB + 912 KB)
     constexpr uint32_t c_moodIconsOffset = 3 * 1024 * 1024 + 912 * 1024;
     constexpr uint32_t c_maxMoodIcons = 1024;  // more in one frame are counted in Header::moodIconsDropped
+    // v42: char[c_maxHandIcons][c_handIconNameSize], the picture name of each HandIcon (same order), after the mood
+    // icons (they end at 3 MB + 972 KB). ASCII, zero-terminated, empty if not found; longer names are cut
+    constexpr uint32_t c_handIconNamesOffset = 3 * 1024 * 1024 + 976 * 1024;
+    constexpr uint32_t c_handIconNameSize = 64;
     constexpr uint32_t c_bendOffset = 4 * 1024 * 1024;  // TileBend[mapHeight][mapWidth], row by row like the tiles
     constexpr uint32_t c_maxBendTiles = 32768;  // a bigger map gets no TileBend table (BS_MapTooBig)
 
@@ -893,7 +899,8 @@ namespace patch::unity_bridge {
     static_assert(c_doorsOffset + c_maxDoors * sizeof(Door) <= c_objectsOffset);
     static_assert(c_objectsOffset + c_maxObjects * sizeof(Object) <= c_roomsOffset);
     static_assert(c_roomsOffset + c_maxRooms * sizeof(Room) <= c_moodIconsOffset);
-    static_assert(c_moodIconsOffset + c_maxMoodIcons * sizeof(MoodIcon) <= c_bendOffset);
+    static_assert(c_moodIconsOffset + c_maxMoodIcons * sizeof(MoodIcon) <= c_handIconNamesOffset);
+    static_assert(c_handIconNamesOffset + c_maxHandIcons * c_handIconNameSize <= c_bendOffset);
     static_assert(c_bendOffset + c_maxBendTiles * sizeof(TileBend) <= c_mappingSize);
 
     // called once per frame from engine_drawScene. does nothing unless flame:unity-bridge is set

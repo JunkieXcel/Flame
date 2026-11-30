@@ -14,6 +14,10 @@
 #include "dk2/CDefaultPlayerInterface.h"
 #include "dk2/CLight.h"
 #include "dk2/CWorld.h"
+#include "dk2/MyCESurfHandle.h"
+#include "dk2/MyCESurfScale.h"
+#include "dk2/MyScaledSurface.h"
+#include "dk2/MyStringHashMap_MyCESurfHandle_entry.h"
 #include "dk2/NewObj571B3B.h"
 #include "dk2/engine/CWorldEntry.h"
 #include "dk2/entities/CObject.h"
@@ -1111,6 +1115,27 @@ namespace {
     patch::unity_bridge::HandIcon g_handIcons[patch::unity_bridge::c_maxHandIcons] = {};
     uint32_t g_handIconCount = 0;  // since the last frame was written
     uint32_t g_handIconDropped = 0;
+    char g_handIconNames[patch::unity_bridge::c_maxHandIcons][patch::unity_bridge::c_handIconNameSize] = {};
+
+    // v42: the name of the picture a world entry's handle (+0xF) stands for (Research\Hand-Indicator.md). The handle
+    // is an index into the material list; the name is that of the material's first picture at full size, as the
+    // surface name map holds it (e.g. gui\creatures\evil\warlock). Every step is checked; out stays empty if one fails
+    void pictureNameOf(uint32_t handle, char *out, size_t outSize) {
+        out[0] = '\0';
+        auto &materials = dk2::MyEntryBuf_MyScaledSurface_instance;
+        if (!materials.buf || materials.count <= 0 || handle >= (uint32_t) materials.count) return;
+        dk2::MyScaledSurface *mat = materials.buf[handle];
+        if (!mat || !mat->scaledSurfArr) return;
+        dk2::MyCESurfHandle *surfh = mat->scaledSurfArr[0].surfScaledArr[0];
+        if (!surfh) return;
+        auto &names = dk2::MyStringHashMap_MyCESurfHandle_instance.entries;
+        if (!names.buf || surfh->mapIdx >= names.maxCount) return;
+        const char *name = names.buf[surfh->mapIdx].name;
+        if (!name) return;
+        size_t i = 0;
+        for (; i + 1 < outSize && name[i]; ++i) out[i] = name[i];
+        out[i] = '\0';
+    }
 
     void recordHandIcon(int x, int y, void *riPtr) {
         using namespace patch::unity_bridge;
@@ -1120,8 +1145,10 @@ namespace {
             return;
         }
         auto *ri = (dk2::CRenderInfo *) riPtr;
+        char *name = g_handIconNames[g_handIconCount];
         HandIcon &r = g_handIcons[g_handIconCount++];
         r = HandIcon{};
+        name[0] = '\0';
         r.x = x;
         r.y = y;
         r.widthScale = ri->_widthScale;
@@ -1129,7 +1156,10 @@ namespace {
         r.thingKind = 255;
         r.kind = HK_Other;
         const uint8_t *entry = (const uint8_t *) ri->pWorldEntry;
-        if (entry) r.pictureHandle = *(const uint32_t *) (entry + 0xF);
+        if (entry) {
+            r.pictureHandle = *(const uint32_t *) (entry + 0xF);
+            pictureNameOf(r.pictureHandle, name, c_handIconNameSize);
+        }
         const uint8_t *indicators = *(const uint8_t *const *) c_handIndicatorEntries;
         if (entry && indicators) {
             for (int i = 0; i < c_handIndicatorCount; ++i) {
@@ -1178,7 +1208,10 @@ namespace {
     void writeHandIcons(patch::unity_bridge::Header &h, bool inLevel) {
         using namespace patch::unity_bridge;
         uint32_t count = inLevel ? g_handIconCount : 0;
-        if (count) memcpy((uint8_t *) &h + c_handIconsOffset, g_handIcons, count * sizeof(HandIcon));
+        if (count) {
+            memcpy((uint8_t *) &h + c_handIconsOffset, g_handIcons, count * sizeof(HandIcon));
+            memcpy((uint8_t *) &h + c_handIconNamesOffset, g_handIconNames, count * c_handIconNameSize);
+        }
         h.handIconsCount = count;
         h.handIconsDropped = g_handIconDropped;
         g_handIconCount = 0;
