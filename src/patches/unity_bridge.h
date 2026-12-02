@@ -40,7 +40,9 @@ namespace patch::unity_bridge {
     // c_handIconNamesOffset, same sizes otherwise
     // v43 (2026-11-30): the cost / income number beside the hand: digit records (HK_Digit) with DK2's colour and
     // draw mode, HandIcon 28 -> 32 bytes
-    constexpr uint32_t c_version = 43;
+    // v44 (2026-12-02): DK2's live effects and effect pieces (room edge flames first, Research\Room-Edge-Flames.md),
+    // Effect table at c_effectsOffset + picture name table at c_effectPicturesOffset, Header 416 -> 432 bytes
+    constexpr uint32_t c_version = 44;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -52,6 +54,13 @@ namespace patch::unity_bridge {
     constexpr uint32_t c_tilesOffset = 8192;  // Tile[mapHeight][mapWidth], row by row (y outer, x inner)
     constexpr int c_maxMapSide = 512;
     // v22: Creature[creaturesCount], in the free gap between the largest tile table (ends ~2.01 MB) and the lights
+    // v44: Effect[effectsCount], in the gap between the tiles (end 2 MB + 8 KB) and the creatures
+    constexpr uint32_t c_effectsOffset = 2 * 1024 * 1024 + 64 * 1024;
+    constexpr uint32_t c_maxEffects = 4096;  // the size of sceneEffects, so every effect and piece fits
+    // v44: char[c_maxEffectPictures][c_effectPictureNameSize]: the picture names Effect::pictureIndex points into
+    constexpr uint32_t c_effectPicturesOffset = 2 * 1024 * 1024 + 256 * 1024 + 64 * 1024;
+    constexpr uint32_t c_maxEffectPictures = 255;  // different pictures in one frame (255 = none); more get 255 too
+    constexpr uint32_t c_effectPictureNameSize = 64;
     constexpr uint32_t c_creaturesOffset = 2 * 1024 * 1024 + 512 * 1024;
     constexpr uint32_t c_maxCreatures = 4096;  // the size of the game's thing table, so every creature fits
     constexpr uint32_t c_lightsOffset = 3 * 1024 * 1024;  // Light[lightsCount]
@@ -140,6 +149,18 @@ namespace patch::unity_bridge {
         PS_Hover = 1,  // ingameCursor: what the empty hand does over things (point, pickaxe, slap ...)
         PS_Spell = 2,  // f12F6: a spell is selected
         PS_Hold = 3,  // f12DA: the default hand, or what it holds (creatures, gold)
+    };
+
+    // v44: why the Effect table of this frame is what it is
+    enum EffectsState : uint32_t {
+        ES_Exported = 0,  // every CEffect and CEffectElement in sceneEffects, in slot order
+        ES_NotInLevel = 1,  // no level: effectsCount = 0
+    };
+
+    // v44: Effect::kind
+    enum EffectKind : uint8_t {
+        EK_Effect = 0,  // a CEffect (vtable 0x66CBB4): Effect::id = its Effects.kwd id (+0x105)
+        EK_Element = 1,  // a CEffectElement (vtable 0x66CBDC): Effect::id = its EffectElements.kwd id (+0x101)
     };
 
     // why the TileBend table of this frame is what it is
@@ -287,6 +308,12 @@ namespace patch::unity_bridge {
         // in DK2's drawing order (later ones on top)
         uint32_t handIconsCount;
         uint32_t handIconsDropped;  // icons past c_maxHandIcons (left out)
+        // v44: DK2's live effects and effect pieces (sceneEffects, Research\Room-Edge-Flames.md): Effect records at
+        // c_effectsOffset, picture names at c_effectPicturesOffset. Sent in a level and on the 3D title screen
+        uint32_t effectsCount;
+        uint32_t effectsState;  // EffectsState of this frame
+        uint32_t effectPicturesCount;  // names used at c_effectPicturesOffset
+        uint32_t effectsUnnamed;  // records whose picture didn't fit the name table (pictureIndex 255 though drawn)
     };
 
     // HandIcon::kind: which picture
@@ -490,6 +517,32 @@ namespace patch::unity_bridge {
         // v27: CRenderInfo +0x24 (f24): the second tilt angle, same units. CObject::state30 (0x4A1C60) spins a wheel by
         // it (in its own plane) when it doesn't spin the facing
         uint16_t tiltB;
+    };
+
+    // v44: one live CEffect or CEffectElement from sceneEffects (Research\Room-Edge-Flames.md, live diag 2026-12-02).
+    // Both are CBridgeThings: position +0xD6, CRenderInfo at +0x26 (the ri+ offsets below). Slots are reused within
+    // half a second, so sceneIndex only identifies a piece within one frame. Units as for objects (assumed)
+    struct Effect {
+        int32_t pos[3];  // CBridgeThing +0xD6, 1/4096 of a tile, up = +z
+        uint16_t id;  // EK_Effect: Effects.kwd id (20 = Flame Round Room); EK_Element: EffectElements.kwd id (265)
+        // EK_Element: the Effects.kwd id of the effect it belongs to (the CEffect at sceneIndex +0x111), 0 if that
+        // slot holds no CEffect; EK_Effect: 0
+        uint16_t parentId;
+        uint8_t kind;  // EffectKind
+        uint8_t pictureIndex;  // its picture's name at c_effectPicturesOffset, 255 = no picture (or table full)
+        uint8_t renderFlags;  // ri +0x4C
+        uint8_t renderFlags2;  // ri +0x4D
+        uint8_t colour[4];  // ri +0x48..+0x4B, byte 0 first (assumed R, G, B, A): E6 32 32 FF on the room flame
+        uint32_t widthScale;  // ri +0x4 (room flame 496, its sparkles ~300-400; 4096 = 1.0 assumed)
+        int32_t heightScale;  // ri +0x8
+        uint16_t pictureCounter;  // ri +0x34, 0..4096: which picture of the material's list (as Object::pictureCounter)
+        uint16_t sceneIndex;  // its slot in sceneEffects (1..4095)
+        int32_t life;  // EK_Element: +0x109, the life left (counts down; seen 37 -> 6); EK_Effect: 0
+        uint32_t pictureHandle;  // the loaded picture's handle (world entry +0xF), 0xFFFFFFFF = none; for checking
+        uint8_t riFlags;  // ri +0xAD (CRenderInfo::flags)
+        uint8_t animationId;  // ri +0xAE
+        uint16_t pad;
+        int32_t entrySize[2];  // the picture's world entry +0x0 / +0x4 (as MoodIcon::entrySize), 0 = no picture
     };
 
     // v20: one CRoom from the game's thing table. Tile::room is its tagId (MyMapElement::getRoom, 0x4559B0, is
@@ -743,7 +796,28 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, moodIconsUnknown) == 404);
     static_assert(offsetof(Header, handIconsCount) == 408);
     static_assert(offsetof(Header, handIconsDropped) == 412);
-    static_assert(sizeof(Header) == 416);
+    static_assert(offsetof(Header, effectsCount) == 416);
+    static_assert(offsetof(Header, effectsState) == 420);
+    static_assert(offsetof(Header, effectPicturesCount) == 424);
+    static_assert(offsetof(Header, effectsUnnamed) == 428);
+    static_assert(sizeof(Header) == 432);
+    static_assert(offsetof(Effect, id) == 12);
+    static_assert(offsetof(Effect, parentId) == 14);
+    static_assert(offsetof(Effect, kind) == 16);
+    static_assert(offsetof(Effect, pictureIndex) == 17);
+    static_assert(offsetof(Effect, renderFlags) == 18);
+    static_assert(offsetof(Effect, renderFlags2) == 19);
+    static_assert(offsetof(Effect, colour) == 20);
+    static_assert(offsetof(Effect, widthScale) == 24);
+    static_assert(offsetof(Effect, heightScale) == 28);
+    static_assert(offsetof(Effect, pictureCounter) == 32);
+    static_assert(offsetof(Effect, sceneIndex) == 34);
+    static_assert(offsetof(Effect, life) == 36);
+    static_assert(offsetof(Effect, pictureHandle) == 40);
+    static_assert(offsetof(Effect, riFlags) == 44);
+    static_assert(offsetof(Effect, animationId) == 45);
+    static_assert(offsetof(Effect, entrySize) == 48);
+    static_assert(sizeof(Effect) == 56);
     static_assert(sizeof(Header) <= c_handIconsOffset);
     static_assert(offsetof(HandIcon, widthScale) == 8);
     static_assert(offsetof(HandIcon, pictureHandle) == 16);
@@ -903,7 +977,9 @@ namespace patch::unity_bridge {
     static_assert(c_tooltipTextOffset + c_maxTooltipText * sizeof(uint16_t) <= c_terrainFlagsOffset);
     static_assert(c_terrainFlagsOffset + 256 * sizeof(uint32_t) <= c_terrainLightsOffset);
     static_assert(c_terrainLightsOffset + 256 * sizeof(TerrainLight) <= c_tilesOffset);
-    static_assert(c_tilesOffset + c_maxMapSide * c_maxMapSide * sizeof(Tile) <= c_creaturesOffset);
+    static_assert(c_tilesOffset + c_maxMapSide * c_maxMapSide * sizeof(Tile) <= c_effectsOffset);
+    static_assert(c_effectsOffset + c_maxEffects * sizeof(Effect) <= c_effectPicturesOffset);
+    static_assert(c_effectPicturesOffset + c_maxEffectPictures * c_effectPictureNameSize <= c_creaturesOffset);
     static_assert(c_creaturesOffset + c_maxCreatures * sizeof(Creature) <= c_lightsOffset);
     static_assert(c_lightsOffset + c_maxLights * sizeof(Light) <= c_trapsOffset);
     static_assert(c_trapsOffset + c_maxTraps * sizeof(Trap) <= c_doorsOffset);
