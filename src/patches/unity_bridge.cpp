@@ -1145,6 +1145,89 @@ namespace {
         out[i] = '\0';
     }
 
+    // v44: DK2's live effects and effect pieces (Research\Room-Edge-Flames.md). Both classes are CBridgeThings in
+    // sceneEffects, told apart by vtable; the other things there (lights ...) are skipped
+    const uintptr_t c_effectVtable = 0x66CBB4;  // CEffect::vftable
+    const uintptr_t c_effectElementVtable = 0x66CBDC;  // CEffectElement::vftable
+    const uint32_t c_effectIdOffset = 0x105;  // CEffect::_id (int16), the Effects.kwd id (20 Flame Round Room, seen)
+    const uint32_t c_elementIdOffset = 0x101;  // CEffectElement::word_101, the EffectElements.kwd id (265, seen)
+    const uint32_t c_elementLifeOffset = 0x109;  // CEffectElement::dword_109, life left (counts down, seen)
+    const uint32_t c_elementParentOffset = 0x111;  // CEffectElement::word_111, sceneEffects slot of its CEffect (seen)
+
+    uintptr_t vtableOf(const dk2::CBridgeThing *t) { return *(const uintptr_t *) t; }
+    uint32_t entryHandle(const uint8_t *entry);  // below (v43)
+
+    void writeEffects(patch::unity_bridge::Header &h, bool worldShown) {
+        using namespace patch::unity_bridge;
+        h.effectsCount = 0;
+        h.effectPicturesCount = 0;
+        h.effectsUnnamed = 0;
+        if (!worldShown) {
+            h.effectsState = ES_NotInLevel;
+            return;
+        }
+        h.effectsState = ES_Exported;
+        auto *out = (Effect *) ((uint8_t *) &h + c_effectsOffset);
+        auto *names = (char (*)[c_effectPictureNameSize]) ((uint8_t *) &h + c_effectPicturesOffset);
+        uint32_t handles[c_maxEffectPictures];  // the handle each name in the table belongs to
+        uint32_t pictures = 0, count = 0, unnamed = 0;
+        for (uint32_t i = 1; i < 4096 && count < c_maxEffects; ++i) {
+            const dk2::CBridgeThing *t = dk2::sceneEffects[i];
+            if (!t) continue;
+            uintptr_t vt = vtableOf(t);
+            bool isEffect = vt == c_effectVtable;
+            if (!isEffect && vt != c_effectElementVtable) continue;
+            const uint8_t *p = (const uint8_t *) t;
+            const dk2::CRenderInfo &ri = t->renderInfo;
+            Effect &e = out[count++];
+            e = Effect{};
+            e.pos[0] = t->fD2_pos.x;
+            e.pos[1] = t->fD2_pos.y;
+            e.pos[2] = t->fD2_pos.z;
+            e.kind = isEffect ? EK_Effect : EK_Element;
+            if (isEffect) {
+                e.id = *(const uint16_t *) (p + c_effectIdOffset);
+            } else {
+                e.id = *(const uint16_t *) (p + c_elementIdOffset);
+                e.life = *(const int32_t *) (p + c_elementLifeOffset);
+                uint16_t parent = *(const uint16_t *) (p + c_elementParentOffset);
+                const dk2::CBridgeThing *pt = parent < 4096 ? dk2::sceneEffects[parent] : nullptr;
+                if (pt && vtableOf(pt) == c_effectVtable) e.parentId = *(const uint16_t *) ((const uint8_t *) pt + c_effectIdOffset);
+            }
+            e.renderFlags = (uint8_t) ri.f4C;
+            e.renderFlags2 = (uint8_t) ri.f4D;
+            e.colour[0] = (uint8_t) ri.x48;
+            e.colour[1] = (uint8_t) ri.y49;
+            e.colour[2] = (uint8_t) ri.z4A;
+            e.colour[3] = (uint8_t) ri.f4B;
+            e.widthScale = ri._widthScale;
+            e.heightScale = ri._heightScale;
+            e.pictureCounter = pictureCounterOf(ri);
+            e.sceneIndex = (uint16_t) i;
+            e.riFlags = (uint8_t) ri.flags;
+            e.animationId = ri.animationId;
+            e.pictureIndex = 255;
+            e.pictureHandle = entryHandle((const uint8_t *) ri.pWorldEntry);
+            if (e.pictureHandle == 0xFFFFFFFFu) continue;
+            e.entrySize[0] = *(const int32_t *) ((const uint8_t *) ri.pWorldEntry + 0x0);
+            e.entrySize[1] = *(const int32_t *) ((const uint8_t *) ri.pWorldEntry + 0x4);
+            uint32_t n = 0;
+            while (n < pictures && handles[n] != e.pictureHandle) ++n;
+            if (n == pictures) {
+                if (pictures >= c_maxEffectPictures) {
+                    unnamed++;
+                    continue;
+                }
+                handles[pictures++] = e.pictureHandle;
+                pictureNameOf(e.pictureHandle, names[n], c_effectPictureNameSize);
+            }
+            e.pictureIndex = (uint8_t) n;
+        }
+        h.effectsCount = count;
+        h.effectPicturesCount = pictures;
+        h.effectsUnnamed = unnamed;
+    }
+
     // v43: the handle (world entry +0xF) of an entry, 0xFFFFFFFF if the pointer is null
     uint32_t entryHandle(const uint8_t *entry) {
         return entry ? *(const uint32_t *) (entry + 0xF) : 0xFFFFFFFFu;
@@ -1344,6 +1427,7 @@ void patch::unity_bridge::write_frame() {
     writeCreatures(h, worldShown);
     writeTraps(h, worldShown);
     writeDoors(h, worldShown);
+    writeEffects(h, worldShown);
     writeMoodIcons(h, inLevel);
     writeHandIcons(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
