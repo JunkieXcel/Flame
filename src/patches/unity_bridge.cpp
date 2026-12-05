@@ -1157,6 +1157,65 @@ namespace {
     uintptr_t vtableOf(const dk2::CBridgeThing *t) { return *(const uintptr_t *) t; }
     uint32_t entryHandle(const uint8_t *entry);  // below (v43)
 
+    // v45: the hand selection box (Research\Hand-Selection-Boxes.md, checked live 2026-12-05). The player interface
+    // works out the rectangle each frame and sub_40ACD0 hands it to the CBridge (an engine interface), which keeps it
+    // at +0x10 and +0x4E and the allowed flag at +0x36; createMeshes (0x43D501) uses +0x10, or +0x4E when +0x10 is
+    // empty. Offsets are read raw: the generated CBridge struct has no names for them
+    const uint32_t c_selRectOffset = 0x10;  // CBridge: AABB x1, y1, x2, y2 (tiles, x2 / y2 exclusive)
+    const uint32_t c_selRect2Offset = 0x4E;  // CBridge: the second copy createMeshes falls back to
+    const uint32_t c_selAllowedOffset = 0x36;  // CBridge: int, 1 = allowed
+    const uint32_t c_selHandModeOffset = 0x13DB;  // CDefaultPlayerInterface: int, the hand mode (jump table 0x40BFC0)
+    const uint32_t c_selFlagsOffset = 0x132E;  // CDefaultPlayerInterface: byte, the selection flags
+
+    // v46: the hover box piece (a CLight in sceneEffects, slot at CBridge +0x33E; live-checked 2026-12-05)
+    const uint32_t c_hoverPieceOffset = 0x33E;  // CBridge: uint16 sceneEffects slot
+    const uint32_t c_pieceVisibleOffset = 0xD5;  // piece: byte, bit 0 = shown (set by CBridge::fun_43B220)
+    const uint32_t c_piecePosOffset = 0xD6;  // piece: Vec3i, 1/4096 tiles (CEffectElement::init writes it)
+    const uint32_t c_pieceColourOffset = 0x111;  // piece: 3 x uint16, 0x1FF on lit tiles, 0 elsewhere
+    const uint32_t c_pieceEdgesOffset = 0x81;  // piece: int, edge bits; 0x20 = allowed colour
+
+    void writeHoverBox(patch::unity_bridge::Header &h, const dk2::CDefaultPlayerInterface *player) {
+        h.hoverShown = 0;
+        h.hoverTile[0] = h.hoverTile[1] = 0;
+        h.hoverAllowed = 0;
+        if (!player) return;
+        uint16_t slot = *(const uint16_t *) ((const uint8_t *) &dk2::CBridge_instance + c_hoverPieceOffset);
+        if (slot == 0 || slot >= 4096) return;
+        const uint8_t *piece = (const uint8_t *) dk2::sceneEffects[slot];
+        if (!piece) return;
+        // live 2026-12-05: with the colour words 0 DK2 still draws a thin violet line (fog-of-war rock), with 0x1FF
+        // the bright blue line with a glow (reinforced wall): the colour is bright / faint, not shown / hidden
+        bool visible = (piece[c_pieceVisibleOffset] & 1) != 0;
+        bool bright = *(const uint16_t *) (piece + c_pieceColourOffset) != 0;
+        if (!visible) return;
+        const int32_t *pos = (const int32_t *) (piece + c_piecePosOffset);
+        h.hoverShown = bright ? 2 : 1;
+        h.hoverTile[0] = pos[0] >> 12;
+        h.hoverTile[1] = pos[1] >> 12;
+        h.hoverAllowed = (*(const int32_t *) (piece + c_pieceEdgesOffset) & 0x20) != 0 ? 1 : 0;
+    }
+
+    void writeSelectionBox(patch::unity_bridge::Header &h, const dk2::CDefaultPlayerInterface *player) {
+        writeHoverBox(h, player);
+        h.selValid = 0;
+        for (int i = 0; i < 4; ++i) h.selRect[i] = 0;
+        h.selAllowed = 0;
+        h.selHandMode = 0;
+        h.selFlags = 0;
+        if (!player) return;
+        const uint8_t *bridge = (const uint8_t *) &dk2::CBridge_instance;
+        const int32_t *rect = (const int32_t *) (bridge + c_selRectOffset);
+        if (rect[0] == rect[2] && rect[1] == rect[3]) rect = (const int32_t *) (bridge + c_selRect2Offset);
+        const uint8_t *pi = (const uint8_t *) player;
+        h.selHandMode = (uint32_t) *(const int32_t *) (pi + c_selHandModeOffset);
+        h.selFlags = pi[c_selFlagsOffset];
+        h.selAllowed = *(const int32_t *) (bridge + c_selAllowedOffset) != 0 ? 1 : 0;
+        // createMeshes draws nothing when x1 == x2 and y1 == y2; a real box is at least one tile each way
+        if (rect[2] <= rect[0] || rect[3] <= rect[1]) return;
+        h.selValid = 1;
+        for (int i = 0; i < 4; ++i) h.selRect[i] = rect[i];
+    }
+
     void writeEffects(patch::unity_bridge::Header &h, bool worldShown) {
         using namespace patch::unity_bridge;
         h.effectsCount = 0;
@@ -1492,6 +1551,7 @@ void patch::unity_bridge::write_frame() {
             h.mouseY = mouse->y;
         }
     }
+    writeSelectionBox(h, player);
     if (dk2::CursorDrawer_initialized) {
         h.drawerMouseX = dk2::CursorDrawer_instance.mousePos.x;
         h.drawerMouseY = dk2::CursorDrawer_instance.mousePos.y;
