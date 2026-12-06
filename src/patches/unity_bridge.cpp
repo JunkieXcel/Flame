@@ -1267,6 +1267,12 @@ namespace {
             e.animationId = ri.animationId;
             static_assert(offsetof(dk2::CBridgeThing, fDE_angle) == 0xE2);
             e.angle = t->fDE_angle;  // v47: 0..2047, a full turn (Research\Footprints.md)
+            // v48: the sprite's own offset (CEffect::sub_439480 sets _endx per digit of a Mana / Gold Cost number;
+            // Research\Mana-Numbers.md). CBridgeThing +0x7D / +0x7F
+            static_assert(offsetof(dk2::CBridgeThing, renderInfo) + offsetof(dk2::CRenderInfo, _endx) == 0x7D);
+            static_assert(offsetof(dk2::CBridgeThing, renderInfo) + offsetof(dk2::CRenderInfo, _endy) == 0x7F);
+            e.endOffset[0] = ri._endx;
+            e.endOffset[1] = ri._endy;
             e.pictureIndex = 255;
             e.pictureHandle = entryHandle((const uint8_t *) ri.pWorldEntry);
             if (e.pictureHandle == 0xFFFFFFFFu) continue;
