@@ -42,7 +42,10 @@ namespace patch::unity_bridge {
     // draw mode, HandIcon 28 -> 32 bytes
     // v44 (2026-12-02): DK2's live effects and effect pieces (room edge flames first, Research\Room-Edge-Flames.md),
     // Effect table at c_effectsOffset + picture name table at c_effectPicturesOffset, Header 416 -> 432 bytes
-    constexpr uint32_t c_version = 44;
+    // v45 (2026-12-05): the hand selection box (tile under a held thing, tag / room drag area), Header 432 -> 464
+    // bytes (Research\Hand-Selection-Boxes.md)
+    // v46 (2026-12-05): the hover box (the 1x1 box DK2 shows under the hand over walls), Header 464 -> 480 bytes
+    constexpr uint32_t c_version = 46;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -314,6 +317,21 @@ namespace patch::unity_bridge {
         uint32_t effectsState;  // EffectsState of this frame
         uint32_t effectPicturesCount;  // names used at c_effectPicturesOffset
         uint32_t effectsUnnamed;  // records whose picture didn't fit the name table (pictureIndex 255 though drawn)
+        // v45: the hand selection box (Research\Hand-Selection-Boxes.md). DK2 outlines a rectangle of tiles: the
+        // tile under a held thing, the walls being tagged, the room being dragged. CBridge::createMeshes draws it
+        // from CBridge +0x10 (or +0x4E when that is empty), one outline piece per edge tile, coloured by +0x36
+        uint32_t selValid;  // 1 = a box is shown this frame (in a level and the rectangle is not empty)
+        int32_t selRect[4];  // x1, y1, x2, y2 in tiles; x2 / y2 one past the last tile. 0 when selValid == 0
+        uint32_t selAllowed;  // CBridge +0x36: 1 = allowed (blue / violet line), 0 = not allowed (red line)
+        uint32_t selHandMode;  // CDefaultPlayerInterface +0x13DB: 0 default hand, 1 tag drag, 3 place room (seen)
+        uint32_t selFlags;  // CDefaultPlayerInterface +0x132E, raw (0x02 not allowed, 0x10 allowed), for checking
+        // v46: the hover box: DK2's second box piece (CBridge +0x33E), moved to the hand each frame by
+        // CBridge::fun_43B220 and shown only when there is no selection rectangle; lit (colour words 0x1FF) only on
+        // tiles whose map element byte 9 has bit 0x20 (walls, seen), else 0. Read from the piece itself
+        uint32_t hoverShown;  // piece visible (+0xD5 bit 0): 0 no, 1 faint (colour words 0: thin violet line),
+                              // 2 bright (+0x111 != 0: blue line with a glow)
+        int32_t hoverTile[2];  // its tile x, y (piece position +0xD6 / 4096); 0 when hoverShown == 0
+        uint32_t hoverAllowed;  // edge bits +0x81 bit 0x20: 1 = allowed colour, 0 = not allowed (red)
     };
 
     // HandIcon::kind: which picture
@@ -800,7 +818,15 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, effectsState) == 420);
     static_assert(offsetof(Header, effectPicturesCount) == 424);
     static_assert(offsetof(Header, effectsUnnamed) == 428);
-    static_assert(sizeof(Header) == 432);
+    static_assert(offsetof(Header, selValid) == 432);
+    static_assert(offsetof(Header, selRect) == 436);
+    static_assert(offsetof(Header, selAllowed) == 452);
+    static_assert(offsetof(Header, selHandMode) == 456);
+    static_assert(offsetof(Header, selFlags) == 460);
+    static_assert(offsetof(Header, hoverShown) == 464);
+    static_assert(offsetof(Header, hoverTile) == 468);
+    static_assert(offsetof(Header, hoverAllowed) == 476);
+    static_assert(sizeof(Header) == 480);
     static_assert(offsetof(Effect, id) == 12);
     static_assert(offsetof(Effect, parentId) == 14);
     static_assert(offsetof(Effect, kind) == 16);
