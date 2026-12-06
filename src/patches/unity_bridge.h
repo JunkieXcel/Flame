@@ -47,7 +47,9 @@ namespace patch::unity_bridge {
     // v46 (2026-12-05): the hover box (the 1x1 box DK2 shows under the hand over walls), Header 464 -> 480 bytes
     // v47 (2026-12-06): each effect's angle (Effect::pad -> Effect::angle), for flat pictures such as footprints;
     // same sizes (Research\Footprints.md)
-    constexpr uint32_t c_version = 47;
+    // v48 (2026-12-06): each effect's sprite offset (Effect::endOffset, ri _endx / _endy) for the digits of Mana /
+    // Gold Cost numbers; Effect 56 -> 60 bytes (Research\Mana-Numbers.md)
+    constexpr uint32_t c_version = 48;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -566,6 +568,11 @@ namespace patch::unity_bridge {
         // (-1/1024) (CRenderInfo_createCEngineQuadPlane, 0x59C720; Research\Footprints.md)
         uint16_t angle;
         int32_t entrySize[2];  // the picture's world entry +0x0 / +0x4 (as MoodIcon::entrySize), 0 = no picture
+        // v48: ri +0x57 / +0x59 (CRenderInfo _endx / _endy), the sprite's own sideways / up offset. CEffect::sub_439480
+        // gives each digit of a Mana Cost (364) / Gold Cost (22) number its own _endx (same position for all digits,
+        // least significant digit first, start (n / 2) x width then - width each); _endy 0. CRenderInfo_createCEngineSprite
+        // reads them x (-1/1024) (Research\Mana-Numbers.md). 0 for everything else seen
+        int16_t endOffset[2];
     };
 
     // v20: one CRoom from the game's thing table. Tile::room is its tagId (MyMapElement::getRoom, 0x4559B0, is
@@ -849,7 +856,8 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Effect, animationId) == 45);
     static_assert(offsetof(Effect, angle) == 46);
     static_assert(offsetof(Effect, entrySize) == 48);
-    static_assert(sizeof(Effect) == 56);
+    static_assert(offsetof(Effect, endOffset) == 56);
+    static_assert(sizeof(Effect) == 60);
     static_assert(sizeof(Header) <= c_handIconsOffset);
     static_assert(offsetof(HandIcon, widthScale) == 8);
     static_assert(offsetof(HandIcon, pictureHandle) == 16);
