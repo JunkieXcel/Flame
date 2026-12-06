@@ -47,7 +47,9 @@ namespace patch::unity_bridge {
     // v46 (2026-12-05): the hover box (the 1x1 box DK2 shows under the hand over walls), Header 464 -> 480 bytes
     // v47 (2026-12-06): each effect's angle (Effect::pad -> Effect::angle), for flat pictures such as footprints;
     // same sizes (Research\Footprints.md)
-    constexpr uint32_t c_version = 47;
+    // v48 (2026-12-06): the picture names of traps' and doors' own icons (MoodIcon::pad -> MoodIcon::nameIndex) in a
+    // name table at c_moodIconNamesOffset; same sizes
+    constexpr uint32_t c_version = 48;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -89,6 +91,12 @@ namespace patch::unity_bridge {
     // icons (they end at 3 MB + 972 KB). ASCII, zero-terminated, empty if not found; longer names are cut
     constexpr uint32_t c_handIconNamesOffset = 3 * 1024 * 1024 + 976 * 1024;
     constexpr uint32_t c_handIconNameSize = 64;
+    // v48: char[c_maxMoodIconNames][c_moodIconNameSize], the picture names MoodIcon::nameIndex points into (traps' and
+    // doors' own icons), after the hand icon names (they end at 3 MB + 978 KB). Only the entries used this frame are
+    // written; ASCII, zero-terminated
+    constexpr uint32_t c_moodIconNamesOffset = 3 * 1024 * 1024 + 980 * 1024;
+    constexpr uint32_t c_maxMoodIconNames = 64;  // different pictures in one frame; more get nameIndex 255
+    constexpr uint32_t c_moodIconNameSize = 64;
     constexpr uint32_t c_bendOffset = 4 * 1024 * 1024;  // TileBend[mapHeight][mapWidth], row by row like the tiles
     constexpr uint32_t c_maxBendTiles = 32768;  // a bigger map gets no TileBend table (BS_MapTooBig)
 
@@ -398,7 +406,9 @@ namespace patch::unity_bridge {
         uint16_t pieFrom;  // MD_Pie: the 4th and 5th arguments, low 16 bits (2048 = full turn assumed)
         uint16_t pieTo;
         uint16_t pictureCounter;  // render info +0x34, like Creature::pictureCounter
-        uint16_t pad;
+        // v48: for set 255 (a trap's or door's own art), the place of its picture name in the table at
+        // c_moodIconNamesOffset (e.g. gui\moods\st-fire); 255 = none (a mood picture, not found, or the table is full)
+        uint16_t nameIndex;
     };
 
     // MoodIcon::site
@@ -877,6 +887,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(MoodIcon, pieFrom) == 52);
     static_assert(offsetof(MoodIcon, pieTo) == 54);
     static_assert(offsetof(MoodIcon, pictureCounter) == 56);
+    static_assert(offsetof(MoodIcon, nameIndex) == 58);
     static_assert(sizeof(MoodIcon) == 60);
     static_assert(offsetof(Door, tagId) == 12);
     static_assert(offsetof(Door, owner) == 14);
@@ -1019,7 +1030,8 @@ namespace patch::unity_bridge {
     static_assert(c_objectsOffset + c_maxObjects * sizeof(Object) <= c_roomsOffset);
     static_assert(c_roomsOffset + c_maxRooms * sizeof(Room) <= c_moodIconsOffset);
     static_assert(c_moodIconsOffset + c_maxMoodIcons * sizeof(MoodIcon) <= c_handIconNamesOffset);
-    static_assert(c_handIconNamesOffset + c_maxHandIcons * c_handIconNameSize <= c_bendOffset);
+    static_assert(c_handIconNamesOffset + c_maxHandIcons * c_handIconNameSize <= c_moodIconNamesOffset);
+    static_assert(c_moodIconNamesOffset + c_maxMoodIconNames * c_moodIconNameSize <= c_bendOffset);
     static_assert(c_bendOffset + c_maxBendTiles * sizeof(TileBend) <= c_mappingSize);
 
     // called once per frame from engine_drawScene. does nothing unless flame:unity-bridge is set
