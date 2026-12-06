@@ -1265,6 +1265,8 @@ namespace {
             e.sceneIndex = (uint16_t) i;
             e.riFlags = (uint8_t) ri.flags;
             e.animationId = ri.animationId;
+            static_assert(offsetof(dk2::CBridgeThing, fDE_angle) == 0xE2);
+            e.angle = t->fDE_angle;  // v47: 0..2047, a full turn (Research\Footprints.md)
             e.pictureIndex = 255;
             e.pictureHandle = entryHandle((const uint8_t *) ri.pWorldEntry);
             if (e.pictureHandle == 0xFFFFFFFFu) continue;

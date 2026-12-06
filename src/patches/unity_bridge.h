@@ -45,7 +45,9 @@ namespace patch::unity_bridge {
     // v45 (2026-12-05): the hand selection box (tile under a held thing, tag / room drag area), Header 432 -> 464
     // bytes (Research\Hand-Selection-Boxes.md)
     // v46 (2026-12-05): the hover box (the 1x1 box DK2 shows under the hand over walls), Header 464 -> 480 bytes
-    constexpr uint32_t c_version = 46;
+    // v47 (2026-12-06): each effect's angle (Effect::pad -> Effect::angle), for flat pictures such as footprints;
+    // same sizes (Research\Footprints.md)
+    constexpr uint32_t c_version = 47;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -559,7 +561,10 @@ namespace patch::unity_bridge {
         uint32_t pictureHandle;  // the loaded picture's handle (world entry +0xF), 0xFFFFFFFF = none; for checking
         uint8_t riFlags;  // ri +0xAD (CRenderInfo::flags)
         uint8_t animationId;  // ri +0xAE
-        uint16_t pad;
+        // v47: CBridgeThing +0xE2 (header name fDE_angle), 0..2047 = a full turn. DK2 turns a picture whose art flags
+        // have 0x100 (drawn as a flat quad lying on the floor, e.g. effect 100 Water Footprints) by angle x pi x
+        // (-1/1024) (CRenderInfo_createCEngineQuadPlane, 0x59C720; Research\Footprints.md)
+        uint16_t angle;
         int32_t entrySize[2];  // the picture's world entry +0x0 / +0x4 (as MoodIcon::entrySize), 0 = no picture
     };
 
@@ -842,6 +847,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Effect, pictureHandle) == 40);
     static_assert(offsetof(Effect, riFlags) == 44);
     static_assert(offsetof(Effect, animationId) == 45);
+    static_assert(offsetof(Effect, angle) == 46);
     static_assert(offsetof(Effect, entrySize) == 48);
     static_assert(sizeof(Effect) == 56);
     static_assert(sizeof(Header) <= c_handIconsOffset);
