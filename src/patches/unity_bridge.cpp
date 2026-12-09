@@ -979,14 +979,14 @@ namespace {
     uint32_t g_moodCount = 0;  // since the last frame was written
     uint32_t g_moodDropped = 0;
     uint32_t g_moodUnknown = 0;
-    // v48: the picture names of this frame's trap / door icons (MoodIcon::nameIndex), and the handle each was found for
+    // v49: the picture names of this frame's trap / door icons (MoodIcon::nameIndex), and the handle each was found for
     char g_moodNames[patch::unity_bridge::c_maxMoodIconNames][patch::unity_bridge::c_moodIconNameSize] = {};
     uint32_t g_moodNameHandles[patch::unity_bridge::c_maxMoodIconNames] = {};
     uint32_t g_moodNameCount = 0;
 
     void pictureNameOf(uint32_t handle, char *out, size_t outSize);  // below (v42)
 
-    // v48: the place of a picture's name in this frame's table, adding it if new; 255 if not found or the table is full
+    // v49: the place of a picture's name in this frame's table, adding it if new; 255 if not found or the table is full
     uint16_t moodNameIndex(const uint8_t *entry) {
         using namespace patch::unity_bridge;
         if (!entry) return 255;
@@ -1090,7 +1090,7 @@ namespace {
         h.moodIconsCount = count;
         h.moodIconsDropped = g_moodDropped;
         h.moodIconsUnknown = g_moodUnknown;
-        // v48: the names the icons point into (all of them are only used by this frame's icons, so none if out of level)
+        // v49: the names the icons point into (all of them are only used by this frame's icons, so none if out of level)
         uint32_t names = count ? g_moodNameCount : 0;
         if (names) memcpy((uint8_t *) &h + c_moodIconNamesOffset, g_moodNames, names * c_moodIconNameSize);
         g_moodNameCount = 0;
@@ -1293,6 +1293,12 @@ namespace {
             e.animationId = ri.animationId;
             static_assert(offsetof(dk2::CBridgeThing, fDE_angle) == 0xE2);
             e.angle = t->fDE_angle;  // v47: 0..2047, a full turn (Research\Footprints.md)
+            // v48: the sprite's own offset (CEffect::sub_439480 sets _endx per digit of a Mana / Gold Cost number;
+            // Research\Mana-Numbers.md). CBridgeThing +0x7D / +0x7F
+            static_assert(offsetof(dk2::CBridgeThing, renderInfo) + offsetof(dk2::CRenderInfo, _endx) == 0x7D);
+            static_assert(offsetof(dk2::CBridgeThing, renderInfo) + offsetof(dk2::CRenderInfo, _endy) == 0x7F);
+            e.endOffset[0] = ri._endx;
+            e.endOffset[1] = ri._endy;
             e.pictureIndex = 255;
             e.pictureHandle = entryHandle((const uint8_t *) ri.pWorldEntry);
             if (e.pictureHandle == 0xFFFFFFFFu) continue;

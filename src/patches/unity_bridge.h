@@ -47,9 +47,11 @@ namespace patch::unity_bridge {
     // v46 (2026-12-05): the hover box (the 1x1 box DK2 shows under the hand over walls), Header 464 -> 480 bytes
     // v47 (2026-12-06): each effect's angle (Effect::pad -> Effect::angle), for flat pictures such as footprints;
     // same sizes (Research\Footprints.md)
-    // v48 (2026-12-06): the picture names of traps' and doors' own icons (MoodIcon::pad -> MoodIcon::nameIndex) in a
+    // v48 (2026-12-06): each effect's sprite offset (Effect::endOffset, ri _endx / _endy) for the digits of Mana /
+    // Gold Cost numbers; Effect 56 -> 60 bytes (Research\Mana-Numbers.md)
+    // v49 (2026-12-09): the picture names of traps' and doors' own icons (MoodIcon::pad -> MoodIcon::nameIndex) in a
     // name table at c_moodIconNamesOffset; same sizes
-    constexpr uint32_t c_version = 48;
+    constexpr uint32_t c_version = 49;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -91,7 +93,7 @@ namespace patch::unity_bridge {
     // icons (they end at 3 MB + 972 KB). ASCII, zero-terminated, empty if not found; longer names are cut
     constexpr uint32_t c_handIconNamesOffset = 3 * 1024 * 1024 + 976 * 1024;
     constexpr uint32_t c_handIconNameSize = 64;
-    // v48: char[c_maxMoodIconNames][c_moodIconNameSize], the picture names MoodIcon::nameIndex points into (traps' and
+    // v49: char[c_maxMoodIconNames][c_moodIconNameSize], the picture names MoodIcon::nameIndex points into (traps' and
     // doors' own icons), after the hand icon names (they end at 3 MB + 978 KB). Only the entries used this frame are
     // written; ASCII, zero-terminated
     constexpr uint32_t c_moodIconNamesOffset = 3 * 1024 * 1024 + 980 * 1024;
@@ -406,7 +408,7 @@ namespace patch::unity_bridge {
         uint16_t pieFrom;  // MD_Pie: the 4th and 5th arguments, low 16 bits (2048 = full turn assumed)
         uint16_t pieTo;
         uint16_t pictureCounter;  // render info +0x34, like Creature::pictureCounter
-        // v48: for set 255 (a trap's or door's own art), the place of its picture name in the table at
+        // v49: for set 255 (a trap's or door's own art), the place of its picture name in the table at
         // c_moodIconNamesOffset (e.g. gui\moods\st-fire); 255 = none (a mood picture, not found, or the table is full)
         uint16_t nameIndex;
     };
@@ -576,6 +578,11 @@ namespace patch::unity_bridge {
         // (-1/1024) (CRenderInfo_createCEngineQuadPlane, 0x59C720; Research\Footprints.md)
         uint16_t angle;
         int32_t entrySize[2];  // the picture's world entry +0x0 / +0x4 (as MoodIcon::entrySize), 0 = no picture
+        // v48: ri +0x57 / +0x59 (CRenderInfo _endx / _endy), the sprite's own sideways / up offset. CEffect::sub_439480
+        // gives each digit of a Mana Cost (364) / Gold Cost (22) number its own _endx (same position for all digits,
+        // least significant digit first, start (n / 2) x width then - width each); _endy 0. CRenderInfo_createCEngineSprite
+        // reads them x (-1/1024) (Research\Mana-Numbers.md). 0 for everything else seen
+        int16_t endOffset[2];
     };
 
     // v20: one CRoom from the game's thing table. Tile::room is its tagId (MyMapElement::getRoom, 0x4559B0, is
@@ -859,7 +866,8 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Effect, animationId) == 45);
     static_assert(offsetof(Effect, angle) == 46);
     static_assert(offsetof(Effect, entrySize) == 48);
-    static_assert(sizeof(Effect) == 56);
+    static_assert(offsetof(Effect, endOffset) == 56);
+    static_assert(sizeof(Effect) == 60);
     static_assert(sizeof(Header) <= c_handIconsOffset);
     static_assert(offsetof(HandIcon, widthScale) == 8);
     static_assert(offsetof(HandIcon, pictureHandle) == 16);
