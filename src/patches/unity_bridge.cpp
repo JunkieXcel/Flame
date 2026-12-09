@@ -472,6 +472,8 @@ namespace {
         h.lightsState = LS_Exported;
     }
 
+    uint8_t thingHoverTint(const dk2::CThing *t, const dk2::CRenderInfo &ri, uint8_t baseColour[3]);  // v50, below
+
     // v34: CRenderInfo +0x34 (_randVal2), the counter that picks the picture of a several-picture material, 0..4096
     // (CRenderInfo::sub_4B4550 wraps it at +0x3C = 0x1000). Clamped so it fits the bridge's 16 bits
     uint16_t pictureCounterOf(const dk2::CRenderInfo &ri) {
@@ -529,13 +531,15 @@ namespace {
             r.flags = o->flags;
             r.stateId = o->stateId;
             r.currentFrame = o->renderInfo.currentFrame;
-            r.mapWhoType = o->f12_mapWhoType;
+            r.mapWhoType = (uint16_t) (o->f12_mapWhoType > 0xFFFF ? 0xFFFF : o->f12_mapWhoType);
+            r.pad = 0;
             r.floorHeight = o->f22_floorHeight;
             r.pictureCounter = pictureCounterOf(o->renderInfo);
             r.goldHeld = (o->typeId >= 1 && o->typeId <= 3) ? o->unionData.l40_gold.goldHeld : 0;
             r.baseColour[0] = (uint8_t) o->renderInfo.x48;
             r.baseColour[1] = (uint8_t) o->renderInfo.y49;
             r.baseColour[2] = (uint8_t) o->renderInfo.z4A;
+            r.hoverTint = thingHoverTint(o, o->renderInfo, r.baseColour);  // after baseColour: may set it
             r.artSlot = objectArtSlot(o);
             r.lastFrame = o->renderInfo.lastFrame;
             r.lastPos[0] = o->lastPosition.x;
@@ -681,7 +685,8 @@ namespace {
         r.baseColour[1] = (uint8_t) p->renderInfo.y49;
         r.baseColour[2] = (uint8_t) p->renderInfo.z4A;
         r.textureBank = p->renderInfo.textureBank;
-        r.pad[0] = r.pad[1] = r.pad[2] = 0;
+        r.hoverTint = thingHoverTint(p, p->renderInfo, r.baseColour);
+        r.pad[0] = r.pad[1] = 0;
         r.widthScale = p->renderInfo._widthScale;
         r.heightScale = p->renderInfo._heightScale;
         r.tiltA = (uint16_t) p->renderInfo.f20;  // v29: createCEngineAnimMesh reads both (0x59C8F4 / 0x59C916)
@@ -761,17 +766,63 @@ namespace {
     static_assert(offsetof(dk2::CRenderInfo, f73) == 0x73);
     static_assert(offsetof(dk2::CWorld, RedTexture_texIdx) == 0xA363);
     static_assert(offsetof(dk2::CWorld, BlueTexture_texIdx_A377) == 0xA377);
-    uint8_t overrideTextureOf(const dk2::CRenderInfo &ri) {
+    // which of CWorld's Blue/RedTextures a texture id is (OverrideTexture values; HoverTint uses the same numbers)
+    uint8_t textureKindOf(int tex) {
         using namespace patch::unity_bridge;
-        if ((ri.f4D & 2) == 0) return OT_None;
         const dk2::CWorld *w = dk2::g_pCWorld;
         if (!w) return OT_Other;
-        int tex = ri.f73;
         if (tex == w->BlueTexture_texIdx || tex == w->BlueTexture_texIdx_A36F || tex == w->BlueTexture_texIdx_A377)
             return OT_Blue;
         if (tex == w->RedTexture_texIdx || tex == w->RedTexture_texIdx_A36B || tex == w->RedTexture_texIdx_A373)
             return OT_Red;
         return OT_Other;
+    }
+
+    uint8_t overrideTextureOf(const dk2::CRenderInfo &ri) {
+        using namespace patch::unity_bridge;
+        if ((ri.f4D & 2) == 0) return OT_None;
+        return textureKindOf(ri.f73);
+    }
+
+    // v50: the layer CRenderInfo_sub_59D4B0 would give the mesh now (see HoverTint): +0x4C bit 0x80 first, else
+    // +0x4D bit 0x01; nothing on a frame the blink (+0x7B) hides. A set 0x80 whose blink hides it gives nothing,
+    // as in 59D4B0 (it doesn't go on to test +0x4D)
+    static_assert(offsetof(dk2::CRenderInfo, f4C) == 0x4C);
+    static_assert(offsetof(dk2::CRenderInfo, f26) == 0x26);
+    static_assert(offsetof(dk2::CRenderInfo, f77) == 0x77);
+    static_assert(offsetof(dk2::CRenderInfo, f7B) == 0x7B);
+    uint8_t hoverTintOf(const dk2::CRenderInfo &ri) {
+        using namespace patch::unity_bridge;
+        uint8_t extra;
+        if (ri.f4C & 0x80) extra = 0;
+        else if (ri.f4D & 1) extra = HT_AlsoSeeThrough;
+        else return HT_None;
+        uint32_t blink = (uint32_t) ri.f7B;
+        if (blink != 0 && ((uint32_t) (uint16_t) ri.f26) % blink != 0) return HT_None;
+        return (uint8_t) (textureKindOf(ri.f77) | extra);
+    }
+
+    // v50: DK2 puts the hover highlight on the thing only while it draws the scene: CBridge::fun_43B220 sets it
+    // (0x43BF2C, render info +0x48..4A = 255), draws, then puts the old state back (0x43C19A / 0x43C1D6 / 0x43C1E6),
+    // so between frames the render info never shows it. The thing it picks is CBridge +0x34 (CEngineInterface
+    // f30_tagId30, 0 = none; live-checked 2026-12-09: changes as the hand moves over things)
+    const uint32_t c_hoverTagOffset = 0x34;
+    static_assert(offsetof(dk2::CThing, fE_type) == 0x12);
+
+    // the layer DK2 draws a thing with this frame: the hover (RedTexture; kind 1 = also over see-through materials,
+    // for thing types 3 and 4 whose byte +0xF6 is 8, 0x43BEF8) with full-bright base colour, or else whatever its
+    // render info says now (e.g. a flash set by the game itself)
+    uint8_t thingHoverTint(const dk2::CThing *t, const dk2::CRenderInfo &ri, uint8_t baseColour[3]) {
+        using namespace patch::unity_bridge;
+        uint16_t tag = *(const uint16_t *) ((const uint8_t *) &dk2::CBridge_instance + c_hoverTagOffset);
+        if (tag != 0 && tag == t->f0_tagId) {
+            uint32_t type = t->fE_type;
+            bool kind1 = (type == 3 || type == 4) && *((const uint8_t *) t + 0xF6) == 8;
+            baseColour[0] = baseColour[1] = baseColour[2] = 255;
+            uint8_t tex = dk2::g_pCWorld ? textureKindOf(dk2::g_pCWorld->RedTexture_texIdx_A36B) : (uint8_t) OT_Red;
+            return (uint8_t) (tex | (kind1 ? HT_AlsoSeeThrough : 0));
+        }
+        return hoverTintOf(ri);
     }
 
     // which of the trap type's 4 models the render info draws, 0..3 (2 = idle, 3 = firing); 255 = anywhere else
@@ -835,7 +886,7 @@ namespace {
             r.renderFlags = (uint8_t) ri.flags;
             r.renderFlags2 = (uint8_t) ri._flags2;
             r.overrideTexture = overrideTextureOf(ri);
-            r.pad = 0;
+            r.hoverTint = thingHoverTint(t, ri, r.baseColour);
         }
         h.trapsCount = count;
         h.trapsMismatch = mismatch;
@@ -923,7 +974,8 @@ namespace {
             r.blueprint = d->blueprint;
             r.typeFlags = d->typeData ? (uint32_t) d->typeData->f8B : 0;
             r.overrideTexture = overrideTextureOf(ri);
-            r.pad[0] = r.pad[1] = r.pad[2] = 0;
+            r.hoverTint = thingHoverTint(d, ri, r.baseColour);
+            r.pad[0] = r.pad[1] = 0;
         }
         h.doorsCount = count;
         h.doorsState = tooMany ? DS_TooMany : DS_Exported;

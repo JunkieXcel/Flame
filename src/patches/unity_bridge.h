@@ -51,7 +51,10 @@ namespace patch::unity_bridge {
     // Gold Cost numbers; Effect 56 -> 60 bytes (Research\Mana-Numbers.md)
     // v49 (2026-12-09): the picture names of traps' and doors' own icons (MoodIcon::pad -> MoodIcon::nameIndex) in a
     // name table at c_moodIconNamesOffset; same sizes
-    constexpr uint32_t c_version = 49;
+    // v50 (2026-12-09): the hover tint (DK2's red layer over the thing under the hand) on objects, creatures, traps
+    // and doors (Object::mapWhoType 4 -> 2 bytes + hoverTint, the others use a pad byte); same sizes
+    // (Research\Hover-Tint.md)
+    constexpr uint32_t c_version = 50;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -510,7 +513,11 @@ namespace patch::unity_bridge {
         uint32_t flags;  // CObject::flags, meaning unknown
         uint32_t stateId;  // CObject::stateId
         int32_t currentFrame;  // CRenderInfo::currentFrame
-        uint32_t mapWhoType;  // CThing::f12_mapWhoType, meaning unknown (maybe: on the map / in a hand)
+        // CThing::f12_mapWhoType, meaning unknown (2 = in the hand). A uint32 in the game; v50 sends it as 16 bits
+        // (0xFFFF = bigger), only small values seen
+        uint16_t mapWhoType;
+        uint8_t hoverTint;  // v50: HoverTint
+        uint8_t pad;
         int16_t floorHeight;  // CThing::f22_floorHeight
         // v34: CRenderInfo +0x34, 0..4096: which picture of a several-picture material DK2 draws, picture =
         // floor(count x pictureCounter / 4096) clamped (MyScaledSurface::sub_581B80, via createCEngineAnimMesh; read
@@ -633,7 +640,8 @@ namespace patch::unity_bridge {
         uint8_t level;  // CCreature +0x403 / CDeadBody +0x12D
         uint8_t baseColour[3];  // render info +0x48..4A, like Object::baseColour (255,255,255 while highlighted)
         uint8_t textureBank;  // render info +0xAC: 1 = alternate skin (mercenaries, creature data flag 0x8000000)
-        uint8_t pad[3];
+        uint8_t hoverTint;  // v50: HoverTint
+        uint8_t pad[2];
         uint32_t widthScale;  // render info +0x4 _widthScale: createCEngineAnimMesh reads it (units unchecked)
         int32_t heightScale;  // render info +0x8 _heightScale
         // v29: render info +0x20 / +0x24, the same two tilt angles as Object::tiltA / tiltB (2048 = full turn).
@@ -678,7 +686,7 @@ namespace patch::unity_bridge {
         uint8_t renderFlags;  // render info +0xAD (CTrap::tick: & 6 = the fire animation has ended)
         uint8_t renderFlags2;  // render info +0xAF (bit 0 tested by CTrap::fun_4AA050)
         uint8_t overrideTexture;  // v37: OverrideTexture
-        uint8_t pad;
+        uint8_t hoverTint;  // v50: HoverTint
     };
 
     // v36: one CDoor from the game's thing table (a CPhysicalThing like CTrap: doors don't move).
@@ -718,7 +726,8 @@ namespace patch::unity_bridge {
         int32_t blueprint;  // CDoor +0x109: CDoor::init sets 1 (assumed: placed, waiting for its crate)
         uint32_t typeFlags;  // MyDoorDataObj +0x8B (0x40 = no open/close: the still model, slot 2)
         uint8_t overrideTexture;  // v37: OverrideTexture
-        uint8_t pad[3];
+        uint8_t hoverTint;  // v50: HoverTint
+        uint8_t pad[2];
     };
 
     // v37: the one texture DK2 draws every material of a trap or door with, when render info +0x4D & 0x02 is set
@@ -729,6 +738,23 @@ namespace patch::unity_bridge {
         OT_Blue = 1,  // render info +0x73 = one of CWorld's three BlueTexture ids (+0xA367 / +0xA36F / +0xA377)
         OT_Red = 2,  // one of the three RedTexture ids (+0xA363 / +0xA36B / +0xA373)
         OT_Other = 3,  // some other texture id (not seen yet)
+    };
+
+    // v50: the extra layer DK2 draws over a thing's model, mostly the thing under the hand (Research\Hover-Tint.md).
+    // CBridge::fun_43B220 (0x43BF2C) calls CRenderInfo::fun_4B45B0(CWorld +0xA36B RedTexture, blink, kind) on it and
+    // sets render info +0x48..4A = 255 (full bright); kind 0 sets +0x4C bit 0x80, kind 1 (things whose type +0xF6 is
+    // 8 among thing types 3 and 4) +0x4D bit 0x01; the texture id goes in +0x77, the blink in +0x7B.
+    // CRenderInfo_sub_59D4B0 turns them into mesh flag 0x200 (0x80) or 0x600 (0x01) with texture +0x77, only on
+    // frames where blink is 0 or (uint16 +0x26) % blink == 0. CEngineAnimMesh (0x584FDD) then draws every material
+    // a second time with that one texture (RedTexture kind 3: additive, unlit, no depth write); flag 0x400 also
+    // does it for see-through materials. Low 4 bits = the texture, like OverrideTexture (0 = no layer this frame)
+    enum HoverTint : uint8_t {
+        HT_None = 0,
+        HT_Blue = 1,  // one of the BlueTexture ids (not seen yet)
+        HT_Red = 2,  // one of the RedTexture ids (the hover)
+        HT_Other = 3,  // some other texture id
+        HT_TextureMask = 0x0F,
+        HT_AlsoSeeThrough = 0x10,  // mesh flag 0x400 (+0x4D bit 0x01): the layer covers see-through materials too
     };
 
     enum RoomFlags : uint8_t {
@@ -925,6 +951,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Door, blueprint) == 76);
     static_assert(offsetof(Door, typeFlags) == 80);
     static_assert(offsetof(Door, overrideTexture) == 84);
+    static_assert(offsetof(Door, hoverTint) == 85);
     static_assert(sizeof(Door) == 88);
     static_assert(offsetof(Trap, tagId) == 12);
     static_assert(offsetof(Trap, owner) == 14);
@@ -949,6 +976,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Trap, renderFlags) == 64);
     static_assert(offsetof(Trap, renderFlags2) == 65);
     static_assert(offsetof(Trap, overrideTexture) == 66);
+    static_assert(offsetof(Trap, hoverTint) == 67);
     static_assert(sizeof(Trap) == 68);
     static_assert(offsetof(Creature, lastPos) == 12);
     static_assert(offsetof(Creature, tagId) == 24);
@@ -968,6 +996,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Creature, level) == 60);
     static_assert(offsetof(Creature, baseColour) == 61);
     static_assert(offsetof(Creature, textureBank) == 64);
+    static_assert(offsetof(Creature, hoverTint) == 65);
     static_assert(offsetof(Creature, widthScale) == 68);
     static_assert(offsetof(Creature, heightScale) == 72);
     static_assert(offsetof(Creature, tiltA) == 76);
@@ -991,6 +1020,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Object, stateId) == 24);
     static_assert(offsetof(Object, currentFrame) == 28);
     static_assert(offsetof(Object, mapWhoType) == 32);
+    static_assert(offsetof(Object, hoverTint) == 34);
     static_assert(offsetof(Object, floorHeight) == 36);
     static_assert(offsetof(Object, pictureCounter) == 38);
     static_assert(offsetof(Object, goldHeld) == 40);
