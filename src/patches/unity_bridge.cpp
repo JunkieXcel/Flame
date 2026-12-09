@@ -979,6 +979,27 @@ namespace {
     uint32_t g_moodCount = 0;  // since the last frame was written
     uint32_t g_moodDropped = 0;
     uint32_t g_moodUnknown = 0;
+    // v49: the picture names of this frame's trap / door icons (MoodIcon::nameIndex), and the handle each was found for
+    char g_moodNames[patch::unity_bridge::c_maxMoodIconNames][patch::unity_bridge::c_moodIconNameSize] = {};
+    uint32_t g_moodNameHandles[patch::unity_bridge::c_maxMoodIconNames] = {};
+    uint32_t g_moodNameCount = 0;
+
+    void pictureNameOf(uint32_t handle, char *out, size_t outSize);  // below (v42)
+
+    // v49: the place of a picture's name in this frame's table, adding it if new; 255 if not found or the table is full
+    uint16_t moodNameIndex(const uint8_t *entry) {
+        using namespace patch::unity_bridge;
+        if (!entry) return 255;
+        uint32_t handle = *(const uint32_t *) (entry + 0xF);
+        for (uint32_t i = 0; i < g_moodNameCount; ++i)
+            if (g_moodNameHandles[i] == handle) return (uint16_t) i;
+        if (g_moodNameCount >= c_maxMoodIconNames) return 255;
+        char *name = g_moodNames[g_moodNameCount];
+        pictureNameOf(handle, name, c_moodIconNameSize);
+        if (!name[0]) return 255;
+        g_moodNameHandles[g_moodNameCount] = handle;
+        return (uint16_t) g_moodNameCount++;
+    }
 
     // which picture set and place the render info's current world entry is, by the loaded picture's handle
     void matchMoodPicture(const uint8_t *mood, const uint8_t *entry, uint8_t &set, uint8_t &index) {
@@ -1034,6 +1055,7 @@ namespace {
         r.pieFrom = pieFrom;
         r.pieTo = pieTo;
         r.pictureCounter = pictureCounterOf(*ri);
+        r.nameIndex = r.set == 255 ? moodNameIndex(entry) : 255;
     }
 
     // __fastcall: ecx = the MyMoodRender, edx unused, two arguments on the stack like the original's ret 8
@@ -1068,6 +1090,10 @@ namespace {
         h.moodIconsCount = count;
         h.moodIconsDropped = g_moodDropped;
         h.moodIconsUnknown = g_moodUnknown;
+        // v49: the names the icons point into (all of them are only used by this frame's icons, so none if out of level)
+        uint32_t names = count ? g_moodNameCount : 0;
+        if (names) memcpy((uint8_t *) &h + c_moodIconNamesOffset, g_moodNames, names * c_moodIconNameSize);
+        g_moodNameCount = 0;
         g_moodCount = 0;
         g_moodDropped = 0;
         g_moodUnknown = 0;
