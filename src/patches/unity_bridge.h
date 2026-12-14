@@ -54,7 +54,9 @@ namespace patch::unity_bridge {
     // v50 (2026-12-09): the hover tint (DK2's red layer over the thing under the hand) on objects, creatures, traps
     // and doors (Object::mapWhoType 4 -> 2 bytes + hoverTint, the others use a pad byte); same sizes
     // (Research\Hover-Tint.md)
-    constexpr uint32_t c_version = 50;
+    // v51 (2026-12-14): the dig tag (rock / gold / gems marked for digging by the local player) as bit
+    // WP_DigTagged of Tile::wallPanels; same sizes (Research\Dig-Tag.md)
+    constexpr uint32_t c_version = 51;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -487,6 +489,10 @@ namespace patch::unity_bridge {
     enum WallPanels : uint8_t {
         WP_NorthSouth = 0x1,  // the N and S walls: alignX >= 0 and (x + alignX) even
         WP_EastWest = 0x2,    // the E and W walls: alignY >= 0 and (y + alignY) odd
+        // v51: not a wall panel. The tile is drawn as marked for digging: bit 0x2000 of its word in the CBridge +0x326
+        // grid, set / cleared by sub_443540 from the local player's dig jobs, read by the tile mesh builder
+        // CBridge::sub_43E860 (0x43E923, 0x43FC5F). Any tile, not only room tiles (Research\Dig-Tag.md)
+        WP_DigTagged = 0x80,
     };
 
     // How the 3D engine bends a tile (read 2026-11-02). Every static mesh vertex goes through
@@ -770,7 +776,7 @@ namespace patch::unity_bridge {
         uint8_t light;  // TileLight
         uint16_t owner;  // MyMapElement::_playerIdFFF & 0xFFF
         uint16_t room;  // MyMapElement::_roomIdFFF & 0xFFF, 0 = no room
-        uint8_t wallPanels;  // WallPanels, 0 for tiles that aren't in a room
+        uint8_t wallPanels;  // WallPanels; the panel bits are 0 for tiles that aren't in a room (v51: + WP_DigTagged)
         // v16: the terrain DK2 draws the tile as (index into g_MyTerrainDataObj_arr), the way CBridge::sub_43E320 picks
         // it: the tile's own terrain once seen, else 27 "Fog Of War" or 38 "Claim Scan" (both drawn as rock)
         uint8_t drawnTerrain;
