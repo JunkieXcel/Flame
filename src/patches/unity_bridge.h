@@ -61,7 +61,9 @@ namespace patch::unity_bridge {
     // v53 (2026-12-14): room for 4096 panel pictures (a message box is ~1300 small text_box tiles), table moved
     // v54 (2026-12-14): the panel's text (help line, button labels, message text): TextView table at
     // c_textViewsOffset + their pixels at c_textPixelsOffset; mapping 8 -> 16 MB, Header 500 -> 512 bytes
-    constexpr uint32_t c_version = 54;
+    // v55 (2026-12-14): the mini map's picture (Header::miniMap*), pixels in the text pixel area after the text views;
+    // Header 512 -> 532 bytes
+    constexpr uint32_t c_version = 55;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -382,6 +384,14 @@ namespace patch::unity_bridge {
         uint32_t textViewsCount;
         uint32_t textViewsDropped;  // views past c_maxTextViews (left out)
         uint32_t textViewsNoPixels;  // views sent without pixels (TF_NoPixels: no room left, or not 32-bit)
+        // v55: the mini map's picture, as DK2 last painted it into the gui\map\map picture (CBridge vtable +0x68
+        // with the picture number at CDefaultPlayerInterface +0x137E; fun_41A9B0 / sub_41ADA0), converted to bytes
+        // B, G, R, A, width * 4 bytes a row, top row first. All 0 when none was painted yet in this level
+        int32_t miniMapWidth;
+        int32_t miniMapHeight;
+        uint32_t miniMapPixelOffset;  // bytes from the block start, inside c_textPixelsOffset .. + c_textPixelsSize
+        uint32_t miniMapVersion;  // changes only when the pixels change (same counter as TextView::version)
+        uint32_t miniMapSourceBits;  // bits per pixel of DK2's own picture (converted from), for checking
     };
 
     // HandIcon::kind: which picture
@@ -976,7 +986,12 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, textViewsCount) == 500);
     static_assert(offsetof(Header, textViewsDropped) == 504);
     static_assert(offsetof(Header, textViewsNoPixels) == 508);
-    static_assert(sizeof(Header) == 512);
+    static_assert(offsetof(Header, miniMapWidth) == 512);
+    static_assert(offsetof(Header, miniMapHeight) == 516);
+    static_assert(offsetof(Header, miniMapPixelOffset) == 520);
+    static_assert(offsetof(Header, miniMapVersion) == 524);
+    static_assert(offsetof(Header, miniMapSourceBits) == 528);
+    static_assert(sizeof(Header) == 532);
     static_assert(offsetof(TextView, pixelOffset) == 16);
     static_assert(offsetof(TextView, version) == 20);
     static_assert(offsetof(TextView, layer) == 24);

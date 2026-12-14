@@ -1649,6 +1649,112 @@ namespace {
         g_textDraws.push_back(draw);
     }
 
+    // v55: the mini map's picture (Research\Panel.md). DK2 paints it in memory (fun_41A9B0 / sub_41ADA0), then hands
+    // it to CBridge's vtable +0x68 (fun_441020, "paint this surface into picture id") with the id at
+    // CDefaultPlayerInterface +0x137E. That slot is pointed at paintSurfHook, which copies the mini map's pixels
+    // (converted to B, G, R, A by the surface's own bit masks) and calls the original unchanged
+    const uintptr_t c_paintSurfSlot = 0x66CC94 + 0x68;  // CBridge::vftable entry
+    const uintptr_t c_paintSurfOriginal = 0x441020;  // CBridge::fun_441020
+    const uint32_t c_miniMapIdOffset = 0x137E;  // CDefaultPlayerInterface: the mini map's picture id (seen in both)
+    typedef int (__thiscall *PaintSurfFn)(void *self, int id, dk2::MySurface *surf, int a3);
+    struct MiniMapCopy {
+        std::vector<uint8_t> pixels;  // B, G, R, A, width * 4 bytes a row
+        std::vector<uint8_t> row;  // one converted row, compared before copying
+        int32_t width = 0;
+        int32_t height = 0;
+        uint32_t version = 0;
+        uint32_t sourceBits = 0;
+    };
+    MiniMapCopy g_miniMap;
+
+    // the channel's value scaled to 0..255; 255 when the mask is empty (no alpha)
+    struct Channel {
+        uint32_t mask = 0;
+        int shift = 0;
+        uint32_t max = 0;
+        void init(uint32_t m) {
+            mask = m;
+            shift = 0;
+            max = 0;
+            if (!m) return;
+            while (!((m >> shift) & 1)) ++shift;
+            max = m >> shift;
+        }
+        uint8_t get(uint32_t px) const {
+            if (!mask || !max) return 255;
+            return (uint8_t) ((((px & mask) >> shift) * 255 + max / 2) / max);
+        }
+    };
+
+    void copyMiniMap(const dk2::MySurface *surf) {
+        if (!surf || !surf->lpSurface) return;
+        uint32_t bits = surf->desc.dwRGBBitCount;
+        int w = surf->size.w, h = surf->size.h, pitch = surf->lPitch;
+        uint32_t bytesPerPx = bits / 8;
+        if ((bits != 16 && bits != 24 && bits != 32) || w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
+            pitch < w * (int) bytesPerPx)
+            return;
+        Channel r, g, b, a;
+        r.init(surf->desc.dwRBitMask);
+        g.init(surf->desc.dwGBitMask);
+        b.init(surf->desc.dwBBitMask);
+        a.init(surf->desc.dwRGBAlphaBitMask);
+        size_t rowBytes = (size_t) w * 4;
+        MiniMapCopy &m = g_miniMap;
+        bool changed = m.width != w || m.height != h || m.sourceBits != bits;
+        if (changed) {
+            m.pixels.assign(rowBytes * h, 0);
+            m.width = w;
+            m.height = h;
+            m.sourceBits = bits;
+        }
+        m.row.resize(rowBytes);
+        const auto *src = (const uint8_t *) surf->lpSurface;
+        for (int y = 0; y < h; ++y) {
+            const uint8_t *line = src + (size_t) pitch * y;
+            uint8_t *out = m.row.data();
+            for (int x = 0; x < w; ++x) {
+                uint32_t px = 0;
+                memcpy(&px, line + x * bytesPerPx, bytesPerPx);
+                out[x * 4 + 0] = b.get(px);
+                out[x * 4 + 1] = g.get(px);
+                out[x * 4 + 2] = r.get(px);
+                out[x * 4 + 3] = a.get(px);
+            }
+            uint8_t *dst = m.pixels.data() + rowBytes * y;
+            if (changed || memcmp(dst, out, rowBytes) != 0) {
+                memcpy(dst, out, rowBytes);
+                changed = true;
+            }
+        }
+        if (changed || m.version == 0) m.version = ++g_textVersionCounter;
+    }
+
+    // __fastcall: ecx = the CBridge, edx unused, three arguments on the stack like the original's ret 0xC
+    int __fastcall paintSurfHook(void *self, void *, int id, dk2::MySurface *surf, int a3) {
+        if (g_header) {
+            dk2::CDefaultPlayerInterface *player = dk2::CGameComponent_instance.gameSession.pPlayer;
+            if (player && id == *(const int32_t *) ((const uint8_t *) player + c_miniMapIdOffset)) copyMiniMap(surf);
+        }
+        return ((PaintSurfFn) c_paintSurfOriginal)(self, id, surf, a3);
+    }
+
+    bool hookPaintSurfSlot() {
+        auto *slot = (uintptr_t *) c_paintSurfSlot;
+        if (*slot != c_paintSurfOriginal) {
+            patch::log::err("unity-bridge: vtable slot %08X not as expected, left alone", (unsigned) c_paintSurfSlot);
+            return false;
+        }
+        DWORD old;
+        if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old)) {
+            patch::log::err("unity-bridge: VirtualProtect failed %d", GetLastError());
+            return false;
+        }
+        *slot = (uintptr_t) &paintSurfHook;
+        VirtualProtect(slot, sizeof(*slot), old, &old);
+        return true;
+    }
+
     void writeTextViews(patch::unity_bridge::Header &h, bool inLevel) {
         using namespace patch::unity_bridge;
         uint32_t count = 0, noPixels = 0;
@@ -1676,6 +1782,21 @@ namespace {
         h.textViewsCount = count;
         h.textViewsDropped = g_textViewsDropped;
         h.textViewsNoPixels = noPixels;
+        // v55: the mini map, after the text views
+        h.miniMapWidth = h.miniMapHeight = 0;
+        h.miniMapPixelOffset = h.miniMapVersion = 0;
+        h.miniMapSourceBits = g_miniMap.sourceBits;
+        size_t mapBytes = g_miniMap.pixels.size();
+        if (!inLevel) {
+            g_miniMap = MiniMapCopy{};  // a new level paints its own
+        } else if (mapBytes && used + mapBytes <= c_textPixelsSize) {
+            h.miniMapPixelOffset = c_textPixelsOffset + used;
+            memcpy((uint8_t *) &h + h.miniMapPixelOffset, g_miniMap.pixels.data(), mapBytes);
+            used += (uint32_t) ((mapBytes + 15) & ~(size_t) 15);
+            h.miniMapWidth = g_miniMap.width;
+            h.miniMapHeight = g_miniMap.height;
+            h.miniMapVersion = g_miniMap.version;
+        }
         g_textDraws.clear();
         g_textViewsDropped = 0;
     }
@@ -1886,6 +2007,7 @@ void patch::unity_bridge::init() {
         patch::log::dbg("unity-bridge: watching DK2's world tooltip box");
     hookMoodIcons();
     hookHandIcons();
+    if (hookPaintSurfSlot()) patch::log::dbg("unity-bridge: copying the mini map (v55)");
 }
 
 void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y, int layer) {
