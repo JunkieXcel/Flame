@@ -56,7 +56,10 @@ namespace patch::unity_bridge {
     // (Research\Hover-Tint.md)
     // v51 (2026-12-14): the dig tag (rock / gold / gems marked for digging by the local player) as bit
     // WP_DigTagged of Tile::wallPanels; same sizes (Research\Dig-Tag.md)
-    constexpr uint32_t c_version = 51;
+    // v52 (2026-12-14): the in-game panel's pictures (control panel, top bar, mini map slot, Research\Panel.md):
+    // PanelPicture table at c_panelOffset + picture name table at c_panelNamesOffset, Header 480 -> 500 bytes
+    // v53 (2026-12-14): room for 4096 panel pictures (a message box is ~1300 small text_box tiles), table moved
+    constexpr uint32_t c_version = 53;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -75,6 +78,15 @@ namespace patch::unity_bridge {
     constexpr uint32_t c_effectPicturesOffset = 2 * 1024 * 1024 + 256 * 1024 + 64 * 1024;
     constexpr uint32_t c_maxEffectPictures = 255;  // different pictures in one frame (255 = none); more get 255 too
     constexpr uint32_t c_effectPictureNameSize = 64;
+    // v52: PanelPicture[panelCount], in the gap between the effect picture names (end 2 MB + 336 KB) and the creatures
+    constexpr uint32_t c_panelOffset = 2 * 1024 * 1024 + 336 * 1024;
+    // 203 seen in one frame without a message box, 1305 with one (2026-12-14); more are counted in Header::panelDropped
+    constexpr uint32_t c_maxPanelPictures = 4096;
+    // v52: char[c_maxPanelNames][c_panelNameSize]: the picture names PanelPicture::nameIndex points into. Each name
+    // once per frame; ASCII, zero-terminated
+    constexpr uint32_t c_panelNamesOffset = 2 * 1024 * 1024 + 464 * 1024;
+    constexpr uint32_t c_maxPanelNames = 256;  // different pictures in one frame; more get nameIndex 0xFFFF
+    constexpr uint32_t c_panelNameSize = 64;
     constexpr uint32_t c_creaturesOffset = 2 * 1024 * 1024 + 512 * 1024;
     constexpr uint32_t c_maxCreatures = 4096;  // the size of the game's thing table, so every creature fits
     constexpr uint32_t c_lightsOffset = 3 * 1024 * 1024;  // Light[lightsCount]
@@ -349,6 +361,14 @@ namespace patch::unity_bridge {
                               // 2 bright (+0x111 != 0: blue line with a glow)
         int32_t hoverTile[2];  // its tile x, y (piece position +0xD6 / 4096); 0 when hoverShown == 0
         uint32_t hoverAllowed;  // edge bits +0x81 bit 0x20: 1 = allowed colour, 0 = not allowed (red)
+        // v52: the in-game panel's pictures DK2 drew since the previous frame was written (every
+        // CBridge::v_f5C_createMeshAt call except the icons beside the hand, Research\Panel.md): PanelPicture records
+        // at c_panelOffset in DK2's drawing order, names at c_panelNamesOffset. 0 outside a level
+        uint32_t panelCount;
+        uint32_t panelDropped;  // pictures past c_maxPanelPictures (left out)
+        uint32_t panelNamesCount;  // names used at c_panelNamesOffset
+        uint32_t panelUnnamed;  // pictures whose name wasn't found (nameIndex 0xFFFF)
+        uint32_t panelNamesFull;  // pictures whose name didn't fit the name table (nameIndex 0xFFFF too)
     };
 
     // HandIcon::kind: which picture
@@ -381,6 +401,38 @@ namespace patch::unity_bridge {
         // assumed R, G, B, A). Number: 80 FF FF FF = money coming in, FF 80 80 FF = a cost you can afford,
         // FF 00 00 FF = one you can't (Research\Hand-Indicator.md)
         uint8_t colour[4];
+    };
+
+    // PanelPicture::kind: what the picture is, told by its name
+    enum PanelKind : uint8_t {
+        PK_Picture = 0,  // a fixed picture from the game files (gui\Windows\*, gui\tabs\*, gui\icons\* ...)
+        PK_PointerInfoPage = 1,  // "PointerInfo Page<col>_<row>": a piece of the help line in the top bar, text DK2
+                                 // renders into a picture at run time (pixels not sent yet)
+        PK_ToolTipPage = 2,  // "ToolTip Page<col>_<row>": a piece of the small label under the hand, text rendered at
+                             // run time (pixels not sent yet)
+        PK_MiniMap = 3,  // gui\map\map: the mini map, painted at run time (pixels not sent yet)
+    };
+
+    // PanelPicture::bridgeFlags
+    enum PanelFlags : uint8_t {
+        PF_WorldTooltipBox = 1 << 0,  // drawn inside sub_411D00 for the world tooltip (the box Header::tooltipBox
+                                      // describes, already drawn by Unity from that)
+    };
+
+    // v52: one picture of the in-game panel DK2 drew this frame: a CBridge::v_f5C_createMeshAt(x, y, layer, ri) call
+    // (Research\Panel.md)
+    struct PanelPicture {
+        int32_t x;  // createMeshAt's first two arguments: screen pixels, like Header::mouseX/Y (assumed the top-left)
+        int32_t y;
+        int32_t width;  // render info +0x4 / +0x8 (_widthScale / _heightScale): the size in screen pixels
+        int32_t height;
+        uint8_t colour[4];  // render info +0x48..+0x4B, byte 0 first (assumed R, G, B, A), e.g. the gold digits' colour
+        uint32_t riFlags;  // render info +0x4C, raw (0x8 on gui\icons\hilight, 0x400 on text pages; meaning unread)
+        uint8_t layer;  // createMeshAt's third argument (0..9 seen; assumed a depth layer, 0 = front)
+        uint8_t kind;  // PanelKind
+        uint16_t nameIndex;  // its picture's name at c_panelNamesOffset, 0xFFFF = none (not found, or table full)
+        uint8_t bridgeFlags;  // PanelFlags
+        uint8_t pad[3];
     };
 
     // MoodIcon::drawKind: how DK2 drew it
@@ -880,7 +932,20 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, hoverShown) == 464);
     static_assert(offsetof(Header, hoverTile) == 468);
     static_assert(offsetof(Header, hoverAllowed) == 476);
-    static_assert(sizeof(Header) == 480);
+    static_assert(offsetof(Header, panelCount) == 480);
+    static_assert(offsetof(Header, panelDropped) == 484);
+    static_assert(offsetof(Header, panelNamesCount) == 488);
+    static_assert(offsetof(Header, panelUnnamed) == 492);
+    static_assert(offsetof(Header, panelNamesFull) == 496);
+    static_assert(sizeof(Header) == 500);
+    static_assert(offsetof(PanelPicture, width) == 8);
+    static_assert(offsetof(PanelPicture, colour) == 16);
+    static_assert(offsetof(PanelPicture, riFlags) == 20);
+    static_assert(offsetof(PanelPicture, layer) == 24);
+    static_assert(offsetof(PanelPicture, kind) == 25);
+    static_assert(offsetof(PanelPicture, nameIndex) == 26);
+    static_assert(offsetof(PanelPicture, bridgeFlags) == 28);
+    static_assert(sizeof(PanelPicture) == 32);
     static_assert(offsetof(Effect, id) == 12);
     static_assert(offsetof(Effect, parentId) == 14);
     static_assert(offsetof(Effect, kind) == 16);
@@ -1066,7 +1131,9 @@ namespace patch::unity_bridge {
     static_assert(c_terrainLightsOffset + 256 * sizeof(TerrainLight) <= c_tilesOffset);
     static_assert(c_tilesOffset + c_maxMapSide * c_maxMapSide * sizeof(Tile) <= c_effectsOffset);
     static_assert(c_effectsOffset + c_maxEffects * sizeof(Effect) <= c_effectPicturesOffset);
-    static_assert(c_effectPicturesOffset + c_maxEffectPictures * c_effectPictureNameSize <= c_creaturesOffset);
+    static_assert(c_effectPicturesOffset + c_maxEffectPictures * c_effectPictureNameSize <= c_panelOffset);
+    static_assert(c_panelOffset + c_maxPanelPictures * sizeof(PanelPicture) <= c_panelNamesOffset);
+    static_assert(c_panelNamesOffset + c_maxPanelNames * c_panelNameSize <= c_creaturesOffset);
     static_assert(c_creaturesOffset + c_maxCreatures * sizeof(Creature) <= c_lightsOffset);
     static_assert(c_lightsOffset + c_maxLights * sizeof(Light) <= c_trapsOffset);
     static_assert(c_trapsOffset + c_maxTraps * sizeof(Trap) <= c_doorsOffset);

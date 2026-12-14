@@ -116,6 +116,7 @@ namespace {
     int32_t g_tooltipTextPos[2] = {};
     int32_t g_tooltipBox[4] = {};
     int32_t g_pendingBox[4] = {};  // the last world tooltip box, taken over when its text is drawn
+    int g_worldTooltipBoxDepth = 0;  // v52: > 0 while sub_411D00 draws the world tooltip's box (PF_WorldTooltipBox)
 
     bool isWorldTooltip(const void *playerInterface) {
         return *(const int32_t *) ((const char *) playerInterface + 0x48FB) == -1;
@@ -124,13 +125,16 @@ namespace {
     // __fastcall: ecx = this, edx unused, five numbers on the stack (the byte pushed as 4 bytes), cleaned by the
     // callee like the original's ret 0x14
     void __fastcall tooltipBoxHook(void *self, void *, int a, int b, int c, int d, uint8_t e) {
-        if (g_header && isWorldTooltip(self)) {
+        bool world = g_header && isWorldTooltip(self);
+        if (world) {
             g_pendingBox[0] = a;
             g_pendingBox[1] = b;
             g_pendingBox[2] = c;
             g_pendingBox[3] = d;
+            g_worldTooltipBoxDepth++;
         }
         ((TooltipBoxFn) c_tooltipBoxOriginal)(self, a, b, c, d, e);
+        if (world) g_worldTooltipBoxDepth--;
     }
 
     // the tile's steady light, decided the way CBridge::sub_441CD0 does
@@ -1474,10 +1478,101 @@ namespace {
         g_handIconSlot = previousSlot;
     }
 
+    // v52: the in-game panel's pictures (Research\Panel.md): every createMeshAt draw outside the hand icons, kept
+    // until the next frame is written. Names are listed once each, found by the picture's handle
+    patch::unity_bridge::PanelPicture g_panel[patch::unity_bridge::c_maxPanelPictures] = {};
+    uint32_t g_panelCount = 0;  // since the last frame was written
+    uint32_t g_panelDropped = 0;
+    uint32_t g_panelUnnamed = 0;
+    uint32_t g_panelNamesFull = 0;
+    char g_panelNames[patch::unity_bridge::c_maxPanelNames][patch::unity_bridge::c_panelNameSize] = {};
+    uint32_t g_panelNameHandles[patch::unity_bridge::c_maxPanelNames] = {};
+    uint32_t g_panelNamesCount = 0;
+
+    bool startsWith(const char *s, const char *prefix) {
+        for (; *prefix; ++s, ++prefix) {
+            if (*s != *prefix) return false;
+        }
+        return true;
+    }
+
+    // the place of the handle's picture name in the frame's table, added if new. 0xFFFF = not found or table full
+    uint16_t panelNameIndex(uint32_t handle) {
+        using namespace patch::unity_bridge;
+        for (uint32_t i = 0; i < g_panelNamesCount; ++i) {
+            if (g_panelNameHandles[i] == handle) return (uint16_t) i;
+        }
+        char name[c_panelNameSize];
+        pictureNameOf(handle, name, sizeof(name));
+        if (!name[0]) {
+            g_panelUnnamed++;
+            return 0xFFFF;
+        }
+        if (g_panelNamesCount >= c_maxPanelNames) {
+            g_panelNamesFull++;
+            return 0xFFFF;
+        }
+        memcpy(g_panelNames[g_panelNamesCount], name, sizeof(name));
+        g_panelNameHandles[g_panelNamesCount] = handle;
+        return (uint16_t) g_panelNamesCount++;
+    }
+
+    void recordPanelPicture(int x, int y, int layer, void *riPtr) {
+        using namespace patch::unity_bridge;
+        if (!g_header || !riPtr) return;
+        if (g_panelCount >= c_maxPanelPictures) {
+            g_panelDropped++;
+            return;
+        }
+        auto *ri = (dk2::CRenderInfo *) riPtr;
+        PanelPicture &r = g_panel[g_panelCount++];
+        r = PanelPicture{};
+        r.x = x;
+        r.y = y;
+        r.width = (int32_t) ri->_widthScale;
+        r.height = (int32_t) ri->_heightScale;
+        memcpy(r.colour, (const uint8_t *) ri + 0x48, sizeof(r.colour));
+        r.riFlags = *(const uint32_t *) ((const uint8_t *) ri + 0x4C);
+        r.layer = (uint8_t) layer;
+        r.kind = PK_Picture;
+        r.nameIndex = 0xFFFF;
+        if (g_worldTooltipBoxDepth > 0) r.bridgeFlags |= PF_WorldTooltipBox;
+        const uint8_t *entry = (const uint8_t *) ri->pWorldEntry;
+        if (!entry) {
+            g_panelUnnamed++;
+            return;
+        }
+        r.nameIndex = panelNameIndex(*(const uint32_t *) (entry + 0xF));
+        if (r.nameIndex == 0xFFFF) return;
+        const char *name = g_panelNames[r.nameIndex];
+        if (startsWith(name, "PointerInfo Page")) r.kind = PK_PointerInfoPage;
+        else if (startsWith(name, "ToolTip Page")) r.kind = PK_ToolTipPage;
+        else if (_stricmp(name, "gui\\map\\map") == 0) r.kind = PK_MiniMap;
+    }
+
     // __fastcall: ecx = the CBridge, edx unused, four arguments on the stack like the original's ret 0x10
     void __fastcall createMeshAtHook(void *self, void *, int x, int y, int a, void *ri) {
         if (g_handIndicatorDepth > 0) recordHandIcon(x, y, a, ri);
+        else recordPanelPicture(x, y, a, ri);
         ((CreateMeshAtFn) c_createMeshAtOriginal)(self, x, y, a, ri);
+    }
+
+    void writePanel(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        uint32_t count = inLevel ? g_panelCount : 0;
+        uint32_t names = inLevel ? g_panelNamesCount : 0;
+        if (count) memcpy((uint8_t *) &h + c_panelOffset, g_panel, count * sizeof(PanelPicture));
+        if (names) memcpy((uint8_t *) &h + c_panelNamesOffset, g_panelNames, names * c_panelNameSize);
+        h.panelCount = count;
+        h.panelDropped = g_panelDropped;
+        h.panelNamesCount = names;
+        h.panelUnnamed = g_panelUnnamed;
+        h.panelNamesFull = g_panelNamesFull;
+        g_panelCount = 0;
+        g_panelDropped = 0;
+        g_panelUnnamed = 0;
+        g_panelNamesFull = 0;
+        g_panelNamesCount = 0;
     }
 
     void writeHandIcons(patch::unity_bridge::Header &h, bool inLevel) {
@@ -1581,6 +1676,7 @@ void patch::unity_bridge::write_frame() {
     writeEffects(h, worldShown);
     writeMoodIcons(h, inLevel);
     writeHandIcons(h, inLevel);
+    writePanel(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
     h.ambient[1] = dk2::g_vec_760A98.y;
     h.ambient[2] = dk2::g_vec_760A98.z;
