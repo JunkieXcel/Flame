@@ -28,6 +28,9 @@
 #include "dk2/entities/CDoor.h"
 #include "dk2/entities/data/MyDoorDataObj.h"
 #include "dk2/entities/data/MyCreatureDataObj.h"
+#include "dk2/RtGuiView.h"
+#include "patches/big_resolution_fix/expand_surf_idx_array.h"
+#include "patches/gui_upload_once.h"
 #include "dk2/CState.h"
 #include "dk2/entities/CRoom.h"
 #include "dk2/world/map/MyMapElement.h"
@@ -50,7 +53,7 @@ namespace {
 
     HANDLE g_mapping = NULL;
     patch::unity_bridge::Header *g_header = nullptr;
-    bool g_failed = false;
+    DWORD g_retryAt = 0;  // v54: GetTickCount when to try opening the mapping again after a failure (0 = now)
 
     // what was last written to the block, to write the tiles again only when they change
     std::vector<patch::unity_bridge::Tile> g_writtenTiles;
@@ -1557,6 +1560,126 @@ namespace {
         ((CreateMeshAtFn) c_createMeshAtOriginal)(self, x, y, a, ri);
     }
 
+    // v54: the text views DK2 drew since the last frame was written (Research\Panel.md). Each view's pixels are
+    // copied when it is drawn (sub_42CEE0 runs before the frame is written, and the text may change before then),
+    // into a copy kept per view; its version goes up only when a row differs from the last copy
+    struct TextViewCopy {
+        std::vector<uint8_t> pixels;  // width * 4 bytes a row, height rows
+        int32_t width = 0;
+        int32_t height = 0;
+        uint32_t version = 0;
+    };
+    struct TextViewDraw {
+        const dk2::RtGuiView *view;
+        patch::unity_bridge::TextView record;  // all but pixelOffset (and TF_NoPixels) filled when drawn
+    };
+    std::unordered_map<const dk2::RtGuiView *, TextViewCopy> g_textCopies;
+    std::vector<TextViewDraw> g_textDraws;  // since the last frame was written
+    uint32_t g_textViewsDropped = 0;
+    uint32_t g_textVersionCounter = 0;
+
+    // the picture handle of the view's first page, as sub_42C7D0 stored it
+    int firstPageId(const dk2::RtGuiView *view) {
+        if (patch::expand_surf_idx_array::enabled) {
+            const int *ids = (const int *) view->Arrp31x400_ids[0];
+            return ids ? ids[0] : -1;
+        }
+        return view->Arrp31x400_ids[0];
+    }
+
+    // copies the view's pixels into its copy; true if they could be read (32-bit view with a buffer)
+    bool copyViewPixels(dk2::RtGuiView *view, TextViewCopy &copy) {
+        if (!patch::gui_upload_once::hasPixels(view) || view->dwRGBBitCount != 32) return false;
+        const auto *src = (const uint8_t *) view->surf.lpSurface;
+        int pitch = view->surf.lPitch;
+        int w = view->width, h = view->height;
+        if (!src || w <= 0 || h <= 0 || pitch < w * 4) return false;
+        size_t rowBytes = (size_t) w * 4;
+        bool changed = copy.width != w || copy.height != h;
+        if (changed) {
+            copy.pixels.assign(rowBytes * h, 0);
+            copy.width = w;
+            copy.height = h;
+        }
+        for (int row = 0; row < h; ++row) {
+            uint8_t *dst = copy.pixels.data() + rowBytes * row;
+            const uint8_t *line = src + (size_t) pitch * row;
+            if (changed || memcmp(dst, line, rowBytes) != 0) {
+                memcpy(dst, line, rowBytes);
+                changed = true;
+            }
+        }
+        if (changed || copy.version == 0) copy.version = ++g_textVersionCounter;
+        return true;
+    }
+
+    void recordTextView(void *playerInterface, dk2::RtGuiView *view, int x, int y, int layer, bool worldTooltip) {
+        using namespace patch::unity_bridge;
+        if (g_textDraws.size() >= c_maxTextViews) {
+            g_textViewsDropped++;
+            return;
+        }
+        TextViewDraw draw{view, TextView{}};
+        TextView &r = draw.record;
+        r.x = x;
+        r.y = y;
+        r.layer = (uint8_t) layer;
+        if (worldTooltip) r.flags |= TF_WorldTooltip;
+        // name: "<name> Page0_0" without the page part
+        char name[c_panelNameSize];
+        int id = firstPageId(view);
+        name[0] = '\0';
+        if (id >= 0) pictureNameOf((uint32_t) id, name, sizeof(name));
+        const char *page = strstr(name, " Page");
+        size_t len = page ? (size_t) (page - name) : strlen(name);
+        if (len >= sizeof(r.name)) len = sizeof(r.name) - 1;
+        memcpy(r.name, name, len);
+        r.name[len] = '\0';
+        TextViewCopy &copy = g_textCopies[view];
+        if (copyViewPixels(view, copy)) {
+            r.width = copy.width;
+            r.height = copy.height;
+            r.version = copy.version;
+        } else {
+            r.width = view->width;
+            r.height = view->height;
+            r.flags |= TF_NoPixels;
+        }
+        (void) playerInterface;
+        g_textDraws.push_back(draw);
+    }
+
+    void writeTextViews(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        uint32_t count = 0, noPixels = 0;
+        uint32_t used = 0;  // bytes of the pixel area handed out this frame
+        if (inLevel) {
+            auto *records = (TextView *) ((uint8_t *) &h + c_textViewsOffset);
+            for (TextViewDraw &draw : g_textDraws) {
+                TextView r = draw.record;
+                if (!(r.flags & TF_NoPixels)) {
+                    auto it = g_textCopies.find(draw.view);
+                    size_t bytes = it != g_textCopies.end() ? it->second.pixels.size() : 0;
+                    if (bytes == 0 || used + bytes > c_textPixelsSize) {
+                        r.flags |= TF_NoPixels;
+                        r.version = 0;
+                    } else {
+                        r.pixelOffset = c_textPixelsOffset + used;
+                        memcpy((uint8_t *) &h + r.pixelOffset, it->second.pixels.data(), bytes);
+                        used += (uint32_t) ((bytes + 15) & ~(size_t) 15);
+                    }
+                }
+                if (r.flags & TF_NoPixels) noPixels++;
+                records[count++] = r;
+            }
+        }
+        h.textViewsCount = count;
+        h.textViewsDropped = g_textViewsDropped;
+        h.textViewsNoPixels = noPixels;
+        g_textDraws.clear();
+        g_textViewsDropped = 0;
+    }
+
     void writePanel(patch::unity_bridge::Header &h, bool inLevel) {
         using namespace patch::unity_bridge;
         uint32_t count = inLevel ? g_panelCount : 0;
@@ -1619,10 +1742,16 @@ namespace {
 }
 
 void patch::unity_bridge::write_frame() {
-    if (!*o_unityBridge || g_failed) return;
-    if (!g_header && !open()) {
-        g_failed = true;
-        return;
+    if (!*o_unityBridge) return;
+    if (!g_header) {
+        // v54: a failed open is tried again every 3 s instead of never. It fails e.g. when Unity still holds an
+        // older, smaller block of the same name (bridge v53 and older: 8 MB): Windows hands that one back
+        if (g_retryAt && (int32_t) (GetTickCount() - g_retryAt) < 0) return;
+        if (!open()) {
+            g_retryAt = GetTickCount() + 3000;
+            if (!g_retryAt) g_retryAt = 1;
+            return;
+        }
     }
     Header &h = *g_header;
     uint32_t seq = h.sequence.load(std::memory_order_relaxed);
@@ -1677,6 +1806,7 @@ void patch::unity_bridge::write_frame() {
     writeMoodIcons(h, inLevel);
     writeHandIcons(h, inLevel);
     writePanel(h, inLevel);
+    writeTextViews(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
     h.ambient[1] = dk2::g_vec_760A98.y;
     h.ambient[2] = dk2::g_vec_760A98.z;
@@ -1758,10 +1888,12 @@ void patch::unity_bridge::init() {
     hookHandIcons();
 }
 
-void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y) {
-    if (!g_header || !playerInterface) return;
+void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y, int layer) {
+    if (!g_header || !playerInterface || !view) return;
     auto *player = (dk2::CDefaultPlayerInterface *) playerInterface;
-    if (view != &player->_tooltip || !isWorldTooltip(playerInterface)) return;
+    bool worldTooltip = view == &player->_tooltip && isWorldTooltip(playerInterface);
+    recordTextView(playerInterface, (dk2::RtGuiView *) view, x, y, layer, worldTooltip);  // v54
+    if (!worldTooltip) return;
     uint32_t length = 0;
     while (length < c_maxTooltipText && dk2::g_wchar_buf[length] != 0) ++length;
     memcpy(g_tooltipText, dk2::g_wchar_buf, length * sizeof(uint16_t));

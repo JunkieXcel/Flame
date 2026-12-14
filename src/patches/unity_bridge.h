@@ -14,7 +14,7 @@ namespace patch::unity_bridge {
     // named shared memory read by the Unity project (D:\Dev\DK2-Unity, FlameBridge.cs).
     // the layout is pinned on both sides: change it together with FlameBridge.cs and bump c_version
     constexpr const char *c_mappingName = "Local\\FlameUnityBridge";
-    constexpr uint32_t c_mappingSize = 8 * 1024 * 1024;  // room for tiles and creatures later
+    constexpr uint32_t c_mappingSize = 16 * 1024 * 1024;  // v54: 8 -> 16 MB, the second half for text view pixels
     constexpr char c_magic[4] = {'F', 'L', 'U', 'B'};
     // v23-25 (2026-11-15, one feature; v23/v24 were test builds): objects' last position/facing, width/height scale
     // and draw offset. v26 (2026-11-16): each room's door tile (Prison, Combat Pit), Room 12 -> 16 bytes.
@@ -59,7 +59,9 @@ namespace patch::unity_bridge {
     // v52 (2026-12-14): the in-game panel's pictures (control panel, top bar, mini map slot, Research\Panel.md):
     // PanelPicture table at c_panelOffset + picture name table at c_panelNamesOffset, Header 480 -> 500 bytes
     // v53 (2026-12-14): room for 4096 panel pictures (a message box is ~1300 small text_box tiles), table moved
-    constexpr uint32_t c_version = 53;
+    // v54 (2026-12-14): the panel's text (help line, button labels, message text): TextView table at
+    // c_textViewsOffset + their pixels at c_textPixelsOffset; mapping 8 -> 16 MB, Header 500 -> 512 bytes
+    constexpr uint32_t c_version = 54;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -87,6 +89,12 @@ namespace patch::unity_bridge {
     constexpr uint32_t c_panelNamesOffset = 2 * 1024 * 1024 + 464 * 1024;
     constexpr uint32_t c_maxPanelNames = 256;  // different pictures in one frame; more get nameIndex 0xFFFF
     constexpr uint32_t c_panelNameSize = 64;
+    // v54: TextView[textViewsCount], after the panel names (they end at 2 MB + 480 KB)
+    constexpr uint32_t c_textViewsOffset = 2 * 1024 * 1024 + 480 * 1024;
+    constexpr uint32_t c_maxTextViews = 64;  // text views drawn in one frame (~5 seen); more in Header::textViewsDropped
+    // v54: the text views' pixels, each TextView::pixelOffset bytes from the block start, rows top to bottom, no gaps
+    constexpr uint32_t c_textPixelsOffset = 8 * 1024 * 1024;
+    constexpr uint32_t c_textPixelsSize = 8 * 1024 * 1024;
     constexpr uint32_t c_creaturesOffset = 2 * 1024 * 1024 + 512 * 1024;
     constexpr uint32_t c_maxCreatures = 4096;  // the size of the game's thing table, so every creature fits
     constexpr uint32_t c_lightsOffset = 3 * 1024 * 1024;  // Light[lightsCount]
@@ -369,6 +377,11 @@ namespace patch::unity_bridge {
         uint32_t panelNamesCount;  // names used at c_panelNamesOffset
         uint32_t panelUnnamed;  // pictures whose name wasn't found (nameIndex 0xFFFF)
         uint32_t panelNamesFull;  // pictures whose name didn't fit the name table (nameIndex 0xFFFF too)
+        // v54: the text views DK2 drew since the previous frame was written (CDefaultPlayerInterface::sub_42CEE0):
+        // TextView records at c_textViewsOffset in DK2's drawing order. 0 outside a level
+        uint32_t textViewsCount;
+        uint32_t textViewsDropped;  // views past c_maxTextViews (left out)
+        uint32_t textViewsNoPixels;  // views sent without pixels (TF_NoPixels: no room left, or not 32-bit)
     };
 
     // HandIcon::kind: which picture
@@ -433,6 +446,29 @@ namespace patch::unity_bridge {
         uint16_t nameIndex;  // its picture's name at c_panelNamesOffset, 0xFFFF = none (not found, or table full)
         uint8_t bridgeFlags;  // PanelFlags
         uint8_t pad[3];
+    };
+
+    // TextView::flags
+    enum TextViewFlags : uint8_t {
+        TF_WorldTooltip = 1 << 0,  // the world tooltip's text (Header::tooltip*, drawn by Unity from that)
+        TF_NoPixels = 1 << 1,  // pixelOffset not valid: no room left at c_textPixelsOffset, or not a 32-bit view
+    };
+
+    // v54: one text view DK2 drew this frame (Research\Panel.md): DK2 prints the text into the view's buffer
+    // (RtGuiView, 32-bit ARGB = bytes B, G, R, A), then draws it as 128 x 32 pages ("<name> Page<col>_<row>",
+    // also sent as PanelPictures) with sub_42CEE0
+    struct TextView {
+        int32_t x;  // sub_42CEE0's x, y: the view's top-left corner in screen pixels, like PanelPicture::x / y
+        int32_t y;
+        int32_t width;  // RtGuiView::width / height: the pixels sent (the pages cover a little more, 128 x 32 steps)
+        int32_t height;
+        uint32_t pixelOffset;  // bytes from the block start to the first pixel row (width * 4 bytes a row)
+        // +1 (from a counter shared by all views) each time the view's pixels change: same version = same pixels
+        uint32_t version;
+        uint8_t layer;  // sub_42CEE0's last argument, passed on to createMeshAt (same as its pages' PanelPicture::layer)
+        uint8_t flags;  // TextViewFlags
+        uint16_t pad;
+        char name[40];  // the view's name, from its first page's picture name without " Page0_0" (e.g. PointerInfo)
     };
 
     // MoodIcon::drawKind: how DK2 drew it
@@ -937,7 +973,16 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, panelNamesCount) == 488);
     static_assert(offsetof(Header, panelUnnamed) == 492);
     static_assert(offsetof(Header, panelNamesFull) == 496);
-    static_assert(sizeof(Header) == 500);
+    static_assert(offsetof(Header, textViewsCount) == 500);
+    static_assert(offsetof(Header, textViewsDropped) == 504);
+    static_assert(offsetof(Header, textViewsNoPixels) == 508);
+    static_assert(sizeof(Header) == 512);
+    static_assert(offsetof(TextView, pixelOffset) == 16);
+    static_assert(offsetof(TextView, version) == 20);
+    static_assert(offsetof(TextView, layer) == 24);
+    static_assert(offsetof(TextView, flags) == 25);
+    static_assert(offsetof(TextView, name) == 28);
+    static_assert(sizeof(TextView) == 68);
     static_assert(offsetof(PanelPicture, width) == 8);
     static_assert(offsetof(PanelPicture, colour) == 16);
     static_assert(offsetof(PanelPicture, riFlags) == 20);
@@ -1133,7 +1178,8 @@ namespace patch::unity_bridge {
     static_assert(c_effectsOffset + c_maxEffects * sizeof(Effect) <= c_effectPicturesOffset);
     static_assert(c_effectPicturesOffset + c_maxEffectPictures * c_effectPictureNameSize <= c_panelOffset);
     static_assert(c_panelOffset + c_maxPanelPictures * sizeof(PanelPicture) <= c_panelNamesOffset);
-    static_assert(c_panelNamesOffset + c_maxPanelNames * c_panelNameSize <= c_creaturesOffset);
+    static_assert(c_panelNamesOffset + c_maxPanelNames * c_panelNameSize <= c_textViewsOffset);
+    static_assert(c_textViewsOffset + c_maxTextViews * sizeof(TextView) <= c_creaturesOffset);
     static_assert(c_creaturesOffset + c_maxCreatures * sizeof(Creature) <= c_lightsOffset);
     static_assert(c_lightsOffset + c_maxLights * sizeof(Light) <= c_trapsOffset);
     static_assert(c_trapsOffset + c_maxTraps * sizeof(Trap) <= c_doorsOffset);
@@ -1143,7 +1189,8 @@ namespace patch::unity_bridge {
     static_assert(c_moodIconsOffset + c_maxMoodIcons * sizeof(MoodIcon) <= c_handIconNamesOffset);
     static_assert(c_handIconNamesOffset + c_maxHandIcons * c_handIconNameSize <= c_moodIconNamesOffset);
     static_assert(c_moodIconNamesOffset + c_maxMoodIconNames * c_moodIconNameSize <= c_bendOffset);
-    static_assert(c_bendOffset + c_maxBendTiles * sizeof(TileBend) <= c_mappingSize);
+    static_assert(c_bendOffset + c_maxBendTiles * sizeof(TileBend) <= c_textPixelsOffset);
+    static_assert(c_textPixelsOffset + c_textPixelsSize <= c_mappingSize);
 
     // called once per frame from engine_drawScene. does nothing unless flame:unity-bridge is set
     void write_frame();
@@ -1153,8 +1200,9 @@ namespace patch::unity_bridge {
     void init();
 
     // v38: called by CDefaultPlayerInterface::sub_42CEE0 (Flame's copy) whenever DK2 puts a text view on the screen.
-    // keeps the world tooltip's text and place for the next frame. does nothing unless the bridge is open
-    void onViewDrawn(void *playerInterface, void *view, int x, int y);
+    // keeps the world tooltip's text and place for the next frame; v54: and a copy of every view's pixels (TextView).
+    // layer = sub_42CEE0's last argument. does nothing unless the bridge is open
+    void onViewDrawn(void *playerInterface, void *view, int x, int y, int layer);
 
 }
 
