@@ -222,6 +222,11 @@ namespace {
         int fogTerrain = terrainIndex(world->v_f70_508DD0_getTerrainDataObj(27));
         int scanTerrain = terrainIndex(world->v_f70_508DD0_getTerrainDataObj(38));
         bool cameraReveals = dk2::CCamera_sub_44DB70(dk2::CBridge_instance.camera._mode) != 0;
+        // the CBridge +0x326 grid (see readEffectTiles): bit 0x2000 of a tile's word = drawn as marked for digging.
+        // Only used when its size matches the map
+        const uint32_t *grid = dk2::CBridge_instance.dword_arr_x4_objStart;
+        auto *gridWords = (const uint16_t *) grid[1];
+        if (gridWords && ((int) grid[2] != w || (int) grid[3] != h)) gridWords = nullptr;
 
         g_tiles.resize((size_t) w * h);
         for (int i = 0; i < w * h; ++i) {
@@ -232,6 +237,7 @@ namespace {
             t.owner = (uint16_t) (e._playerIdFFF & 0xFFF);
             t.room = (uint16_t) (e._roomIdFFF & 0xFFF);
             t.wallPanels = wallPanels(e, i % w, i / w);
+            if (gridWords && (gridWords[i] & 0x2000) != 0) t.wallPanels |= WP_DigTagged;
             t.drawnTerrain = drawnTerrain(e, i % w, i / w, fogTerrain, scanTerrain, cameraReveals);
             // CBridge::fun_43C310 (0x43CB44) skips sub_441CD0, the tile light, for a tile that is neither seen, revealed
             // nor shown by the camera and has no +0xB bit 0x40 - exactly the tiles drawn as "Fog Of War"
