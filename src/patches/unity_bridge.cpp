@@ -28,6 +28,9 @@
 #include "dk2/entities/CDoor.h"
 #include "dk2/entities/data/MyDoorDataObj.h"
 #include "dk2/entities/data/MyCreatureDataObj.h"
+#include "dk2/RtGuiView.h"
+#include "patches/big_resolution_fix/expand_surf_idx_array.h"
+#include "patches/gui_upload_once.h"
 #include "dk2/CState.h"
 #include "dk2/entities/CRoom.h"
 #include "dk2/world/map/MyMapElement.h"
@@ -50,7 +53,7 @@ namespace {
 
     HANDLE g_mapping = NULL;
     patch::unity_bridge::Header *g_header = nullptr;
-    bool g_failed = false;
+    DWORD g_retryAt = 0;  // v54: GetTickCount when to try opening the mapping again after a failure (0 = now)
 
     // what was last written to the block, to write the tiles again only when they change
     std::vector<patch::unity_bridge::Tile> g_writtenTiles;
@@ -116,6 +119,7 @@ namespace {
     int32_t g_tooltipTextPos[2] = {};
     int32_t g_tooltipBox[4] = {};
     int32_t g_pendingBox[4] = {};  // the last world tooltip box, taken over when its text is drawn
+    int g_worldTooltipBoxDepth = 0;  // v52: > 0 while sub_411D00 draws the world tooltip's box (PF_WorldTooltipBox)
 
     bool isWorldTooltip(const void *playerInterface) {
         return *(const int32_t *) ((const char *) playerInterface + 0x48FB) == -1;
@@ -124,13 +128,16 @@ namespace {
     // __fastcall: ecx = this, edx unused, five numbers on the stack (the byte pushed as 4 bytes), cleaned by the
     // callee like the original's ret 0x14
     void __fastcall tooltipBoxHook(void *self, void *, int a, int b, int c, int d, uint8_t e) {
-        if (g_header && isWorldTooltip(self)) {
+        bool world = g_header && isWorldTooltip(self);
+        if (world) {
             g_pendingBox[0] = a;
             g_pendingBox[1] = b;
             g_pendingBox[2] = c;
             g_pendingBox[3] = d;
+            g_worldTooltipBoxDepth++;
         }
         ((TooltipBoxFn) c_tooltipBoxOriginal)(self, a, b, c, d, e);
+        if (world) g_worldTooltipBoxDepth--;
     }
 
     // the tile's steady light, decided the way CBridge::sub_441CD0 does
@@ -1474,10 +1481,422 @@ namespace {
         g_handIconSlot = previousSlot;
     }
 
+    // v52: the in-game panel's pictures (Research\Panel.md): every createMeshAt draw outside the hand icons, kept
+    // until the next frame is written. Names are listed once each, found by the picture's handle
+    patch::unity_bridge::PanelPicture g_panel[patch::unity_bridge::c_maxPanelPictures] = {};
+    uint32_t g_panelCount = 0;  // since the last frame was written
+    uint32_t g_panelDropped = 0;
+    uint32_t g_panelUnnamed = 0;
+    uint32_t g_panelNamesFull = 0;
+    char g_panelNames[patch::unity_bridge::c_maxPanelNames][patch::unity_bridge::c_panelNameSize] = {};
+    uint32_t g_panelNameHandles[patch::unity_bridge::c_maxPanelNames] = {};
+    uint32_t g_panelNamesCount = 0;
+
+    bool startsWith(const char *s, const char *prefix) {
+        for (; *prefix; ++s, ++prefix) {
+            if (*s != *prefix) return false;
+        }
+        return true;
+    }
+
+    // the place of the handle's picture name in the frame's table, added if new. 0xFFFF = not found or table full
+    uint16_t panelNameIndex(uint32_t handle) {
+        using namespace patch::unity_bridge;
+        for (uint32_t i = 0; i < g_panelNamesCount; ++i) {
+            if (g_panelNameHandles[i] == handle) return (uint16_t) i;
+        }
+        char name[c_panelNameSize];
+        pictureNameOf(handle, name, sizeof(name));
+        if (!name[0]) {
+            g_panelUnnamed++;
+            return 0xFFFF;
+        }
+        if (g_panelNamesCount >= c_maxPanelNames) {
+            g_panelNamesFull++;
+            return 0xFFFF;
+        }
+        memcpy(g_panelNames[g_panelNamesCount], name, sizeof(name));
+        g_panelNameHandles[g_panelNamesCount] = handle;
+        return (uint16_t) g_panelNamesCount++;
+    }
+
+    void recordPanelPicture(int x, int y, int layer, void *riPtr) {
+        using namespace patch::unity_bridge;
+        if (!g_header || !riPtr) return;
+        if (g_panelCount >= c_maxPanelPictures) {
+            g_panelDropped++;
+            return;
+        }
+        auto *ri = (dk2::CRenderInfo *) riPtr;
+        PanelPicture &r = g_panel[g_panelCount++];
+        r = PanelPicture{};
+        r.x = x;
+        r.y = y;
+        r.width = (int32_t) ri->_widthScale;
+        r.height = (int32_t) ri->_heightScale;
+        memcpy(r.colour, (const uint8_t *) ri + 0x48, sizeof(r.colour));
+        r.riFlags = *(const uint32_t *) ((const uint8_t *) ri + 0x4C);
+        r.layer = (uint8_t) layer;
+        r.kind = PK_Picture;
+        r.nameIndex = 0xFFFF;
+        if (g_worldTooltipBoxDepth > 0) r.bridgeFlags |= PF_WorldTooltipBox;
+        const uint8_t *entry = (const uint8_t *) ri->pWorldEntry;
+        if (!entry) {
+            g_panelUnnamed++;
+            return;
+        }
+        r.nameIndex = panelNameIndex(*(const uint32_t *) (entry + 0xF));
+        if (r.nameIndex == 0xFFFF) return;
+        const char *name = g_panelNames[r.nameIndex];
+        if (startsWith(name, "PointerInfo Page")) r.kind = PK_PointerInfoPage;
+        else if (startsWith(name, "ToolTip Page")) r.kind = PK_ToolTipPage;
+        // v56: gui\map\map stays PK_Picture: it is the mini map's frame (the level picture is a PanelShape)
+    }
+
     // __fastcall: ecx = the CBridge, edx unused, four arguments on the stack like the original's ret 0x10
     void __fastcall createMeshAtHook(void *self, void *, int x, int y, int a, void *ri) {
         if (g_handIndicatorDepth > 0) recordHandIcon(x, y, a, ri);
+        else recordPanelPicture(x, y, a, ri);
         ((CreateMeshAtFn) c_createMeshAtOriginal)(self, x, y, a, ri);
+    }
+
+    // v54: the text views DK2 drew since the last frame was written (Research\Panel.md). Each view's pixels are
+    // copied when it is drawn (sub_42CEE0 runs before the frame is written, and the text may change before then),
+    // into a copy kept per view; its version goes up only when a row differs from the last copy
+    struct TextViewCopy {
+        std::vector<uint8_t> pixels;  // width * 4 bytes a row, height rows
+        int32_t width = 0;
+        int32_t height = 0;
+        uint32_t version = 0;
+    };
+    struct TextViewDraw {
+        const dk2::RtGuiView *view;
+        patch::unity_bridge::TextView record;  // all but pixelOffset (and TF_NoPixels) filled when drawn
+    };
+    std::unordered_map<const dk2::RtGuiView *, TextViewCopy> g_textCopies;
+    std::vector<TextViewDraw> g_textDraws;  // since the last frame was written
+    uint32_t g_textViewsDropped = 0;
+    uint32_t g_textVersionCounter = 0;
+
+    // the picture handle of the view's first page, as sub_42C7D0 stored it
+    int firstPageId(const dk2::RtGuiView *view) {
+        if (patch::expand_surf_idx_array::enabled) {
+            const int *ids = (const int *) view->Arrp31x400_ids[0];
+            return ids ? ids[0] : -1;
+        }
+        return view->Arrp31x400_ids[0];
+    }
+
+    // copies the view's pixels into its copy; true if they could be read (32-bit view with a buffer)
+    bool copyViewPixels(dk2::RtGuiView *view, TextViewCopy &copy) {
+        if (!patch::gui_upload_once::hasPixels(view) || view->dwRGBBitCount != 32) return false;
+        const auto *src = (const uint8_t *) view->surf.lpSurface;
+        int pitch = view->surf.lPitch;
+        int w = view->width, h = view->height;
+        if (!src || w <= 0 || h <= 0 || pitch < w * 4) return false;
+        size_t rowBytes = (size_t) w * 4;
+        bool changed = copy.width != w || copy.height != h;
+        if (changed) {
+            copy.pixels.assign(rowBytes * h, 0);
+            copy.width = w;
+            copy.height = h;
+        }
+        for (int row = 0; row < h; ++row) {
+            uint8_t *dst = copy.pixels.data() + rowBytes * row;
+            const uint8_t *line = src + (size_t) pitch * row;
+            if (changed || memcmp(dst, line, rowBytes) != 0) {
+                memcpy(dst, line, rowBytes);
+                changed = true;
+            }
+        }
+        if (changed || copy.version == 0) copy.version = ++g_textVersionCounter;
+        return true;
+    }
+
+    void recordTextView(void *playerInterface, dk2::RtGuiView *view, int x, int y, int layer, bool worldTooltip) {
+        using namespace patch::unity_bridge;
+        if (g_textDraws.size() >= c_maxTextViews) {
+            g_textViewsDropped++;
+            return;
+        }
+        TextViewDraw draw{view, TextView{}};
+        TextView &r = draw.record;
+        r.x = x;
+        r.y = y;
+        r.layer = (uint8_t) layer;
+        if (worldTooltip) r.flags |= TF_WorldTooltip;
+        // name: "<name> Page0_0" without the page part
+        char name[c_panelNameSize];
+        int id = firstPageId(view);
+        name[0] = '\0';
+        if (id >= 0) pictureNameOf((uint32_t) id, name, sizeof(name));
+        const char *page = strstr(name, " Page");
+        size_t len = page ? (size_t) (page - name) : strlen(name);
+        if (len >= sizeof(r.name)) len = sizeof(r.name) - 1;
+        memcpy(r.name, name, len);
+        r.name[len] = '\0';
+        TextViewCopy &copy = g_textCopies[view];
+        if (copyViewPixels(view, copy)) {
+            r.width = copy.width;
+            r.height = copy.height;
+            r.version = copy.version;
+        } else {
+            r.width = view->width;
+            r.height = view->height;
+            r.flags |= TF_NoPixels;
+        }
+        (void) playerInterface;
+        g_textDraws.push_back(draw);
+    }
+
+    // v55: the mini map's picture (Research\Panel.md). DK2 paints it in memory (fun_41A9B0 / sub_41ADA0), then hands
+    // it to CBridge's vtable +0x68 (fun_441020, "paint this surface into picture id") with the id at
+    // CDefaultPlayerInterface +0x137E. That slot is pointed at paintSurfHook, which copies the mini map's pixels
+    // (converted to B, G, R, A by the surface's own bit masks) and calls the original unchanged
+    const uintptr_t c_paintSurfSlot = 0x66CC94 + 0x68;  // CBridge::vftable entry
+    const uintptr_t c_paintSurfOriginal = 0x441020;  // CBridge::fun_441020
+    const uint32_t c_miniMapIdOffset = 0x137E;  // CDefaultPlayerInterface: the mini map's picture id (seen in both)
+    typedef int (__thiscall *PaintSurfFn)(void *self, int id, dk2::MySurface *surf, int a3);
+    struct MiniMapCopy {
+        std::vector<uint8_t> pixels;  // B, G, R, A, width * 4 bytes a row
+        std::vector<uint8_t> row;  // one converted row, compared before copying
+        int32_t width = 0;
+        int32_t height = 0;
+        uint32_t version = 0;
+        uint32_t sourceBits = 0;
+    };
+    MiniMapCopy g_miniMap;
+
+    // the channel's value scaled to 0..255; 255 when the mask is empty (no alpha)
+    struct Channel {
+        uint32_t mask = 0;
+        int shift = 0;
+        uint32_t max = 0;
+        void init(uint32_t m) {
+            mask = m;
+            shift = 0;
+            max = 0;
+            if (!m) return;
+            while (!((m >> shift) & 1)) ++shift;
+            max = m >> shift;
+        }
+        uint8_t get(uint32_t px) const {
+            if (!mask || !max) return 255;
+            return (uint8_t) ((((px & mask) >> shift) * 255 + max / 2) / max);
+        }
+    };
+
+    void copyMiniMap(const dk2::MySurface *surf) {
+        if (!surf || !surf->lpSurface) return;
+        uint32_t bits = surf->desc.dwRGBBitCount;
+        int w = surf->size.w, h = surf->size.h, pitch = surf->lPitch;
+        uint32_t bytesPerPx = bits / 8;
+        if ((bits != 16 && bits != 24 && bits != 32) || w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
+            pitch < w * (int) bytesPerPx)
+            return;
+        Channel r, g, b, a;
+        r.init(surf->desc.dwRBitMask);
+        g.init(surf->desc.dwGBitMask);
+        b.init(surf->desc.dwBBitMask);
+        a.init(surf->desc.dwRGBAlphaBitMask);
+        size_t rowBytes = (size_t) w * 4;
+        MiniMapCopy &m = g_miniMap;
+        bool changed = m.width != w || m.height != h || m.sourceBits != bits;
+        if (changed) {
+            m.pixels.assign(rowBytes * h, 0);
+            m.width = w;
+            m.height = h;
+            m.sourceBits = bits;
+        }
+        m.row.resize(rowBytes);
+        const auto *src = (const uint8_t *) surf->lpSurface;
+        for (int y = 0; y < h; ++y) {
+            const uint8_t *line = src + (size_t) pitch * y;
+            uint8_t *out = m.row.data();
+            for (int x = 0; x < w; ++x) {
+                uint32_t px = 0;
+                memcpy(&px, line + x * bytesPerPx, bytesPerPx);
+                out[x * 4 + 0] = b.get(px);
+                out[x * 4 + 1] = g.get(px);
+                out[x * 4 + 2] = r.get(px);
+                out[x * 4 + 3] = a.get(px);
+            }
+            uint8_t *dst = m.pixels.data() + rowBytes * y;
+            if (changed || memcmp(dst, out, rowBytes) != 0) {
+                memcpy(dst, out, rowBytes);
+                changed = true;
+            }
+        }
+        if (changed || m.version == 0) m.version = ++g_textVersionCounter;
+    }
+
+    // __fastcall: ecx = the CBridge, edx unused, three arguments on the stack like the original's ret 0xC
+    int __fastcall paintSurfHook(void *self, void *, int id, dk2::MySurface *surf, int a3) {
+        if (g_header) {
+            dk2::CDefaultPlayerInterface *player = dk2::CGameComponent_instance.gameSession.pPlayer;
+            if (player && id == *(const int32_t *) ((const uint8_t *) player + c_miniMapIdOffset)) copyMiniMap(surf);
+        }
+        return ((PaintSurfFn) c_paintSurfOriginal)(self, id, surf, a3);
+    }
+
+    bool hookPaintSurfSlot() {
+        auto *slot = (uintptr_t *) c_paintSurfSlot;
+        if (*slot != c_paintSurfOriginal) {
+            patch::log::err("unity-bridge: vtable slot %08X not as expected, left alone", (unsigned) c_paintSurfSlot);
+            return false;
+        }
+        DWORD old;
+        if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old)) {
+            patch::log::err("unity-bridge: VirtualProtect failed %d", GetLastError());
+            return false;
+        }
+        *slot = (uintptr_t) &paintSurfHook;
+        VirtualProtect(slot, sizeof(*slot), old, &old);
+        return true;
+    }
+
+    // v56: the panel's shapes (Research\Panel.md "Step 3b"). DK2 draws the mini map's level picture, its camera
+    // outline and some button rectangles with CEngine2DMeshSurface_create (0x5794B0, __cdecl, not through
+    // createMeshAt). Its 3 call sites are pointed at shapeHook<site>, which copies the shape and calls the original
+    const uintptr_t c_shapeCreateOriginal = 0x5794B0;
+    const uintptr_t c_shapeSites[3] = {0x41CC15, 0x41C41F, 0x41F45F};  // PanelShapeSite order
+    typedef int (__cdecl *ShapeCreateFn)(int nCorners, int nTriangles, const void *corners, const void *triangles,
+                                         float depth, int pictureId, const float *colour, float detail, int arg9);
+    patch::unity_bridge::PanelShape g_shapes[patch::unity_bridge::c_maxPanelShapes] = {};
+    uint32_t g_shapeCount = 0;  // since the last frame was written
+    uint32_t g_shapesDropped = 0;
+    uint32_t g_shapesTooBig = 0;
+
+    uint8_t colourByte(float c) {
+        float v = c * 255.0f + 0.5f;  // DK2's constructor multiplies by 255 (0x66FA4C)
+        return v <= 0.0f ? 0 : v >= 255.0f ? 255 : (uint8_t) v;
+    }
+
+    void recordShape(uint8_t site, int nCorners, int nTriangles, const void *corners, const void *triangles,
+                     float depth, int pictureId, const float *colour, float detail, int arg9) {
+        using namespace patch::unity_bridge;
+        if (!g_header || !corners || !triangles) return;
+        if (nCorners <= 0 || nTriangles <= 0 || nCorners > (int) c_maxShapeCorners ||
+            nTriangles > (int) c_maxShapeTriangles) {
+            g_shapesTooBig++;
+            return;
+        }
+        if (g_shapeCount >= c_maxPanelShapes) {
+            g_shapesDropped++;
+            return;
+        }
+        PanelShape &r = g_shapes[g_shapeCount++];
+        r = PanelShape{};
+        r.order = g_panelCount;
+        r.depth = depth;
+        r.detail = detail;
+        r.arg9 = arg9;
+        r.colour[3] = 255;
+        if (colour)
+            for (int c = 0; c < 3; ++c) r.colour[c] = colourByte(colour[c]);
+        r.site = site;
+        r.cornerCount = (uint8_t) nCorners;
+        r.triangleCount = (uint8_t) nTriangles;
+        memcpy(r.corners, corners, (size_t) nCorners * 16);  // 4 floats each, as the constructor 0x578A80 copies
+        memcpy(r.triangles, triangles, (size_t) nTriangles * 6);  // 3 uint16 each
+        r.kind = PK_Picture;
+        dk2::CDefaultPlayerInterface *player = dk2::CGameComponent_instance.gameSession.pPlayer;
+        if (player && pictureId == *(const int32_t *) ((const uint8_t *) player + c_miniMapIdOffset)) r.kind = PK_MiniMap;
+        r.nameIndex = pictureId >= 0 ? panelNameIndex((uint32_t) pictureId) : 0xFFFF;
+    }
+
+    template<uint8_t Site>
+    int __cdecl shapeHook(int nCorners, int nTriangles, const void *corners, const void *triangles, float depth,
+                          int pictureId, const float *colour, float detail, int arg9) {
+        recordShape(Site, nCorners, nTriangles, corners, triangles, depth, pictureId, colour, detail, arg9);
+        return ((ShapeCreateFn) c_shapeCreateOriginal)(nCorners, nTriangles, corners, triangles, depth, pictureId,
+                                                         colour, detail, arg9);
+    }
+
+    void hookShapes() {
+        using namespace patch::unity_bridge;
+        int hooked = 0;
+        hooked += redirectCall(c_shapeSites[PS_MiniMap], c_shapeCreateOriginal, (void *) &shapeHook<PS_MiniMap>);
+        hooked += redirectCall(c_shapeSites[PS_CameraOutline], c_shapeCreateOriginal,
+                               (void *) &shapeHook<PS_CameraOutline>);
+        hooked += redirectCall(c_shapeSites[PS_Rectangle], c_shapeCreateOriginal, (void *) &shapeHook<PS_Rectangle>);
+        patch::log::dbg("unity-bridge: copying the panel's shapes (v56), %d of 3 calls", hooked);
+    }
+
+    void writePanelShapes(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        uint32_t count = inLevel ? g_shapeCount : 0;
+        if (count) memcpy((uint8_t *) &h + c_panelShapesOffset, g_shapes, count * sizeof(PanelShape));
+        h.panelShapesCount = count;
+        h.panelShapesDropped = g_shapesDropped;
+        h.panelShapesTooBig = g_shapesTooBig;
+        g_shapeCount = 0;
+        g_shapesDropped = 0;
+        g_shapesTooBig = 0;
+    }
+
+    void writeTextViews(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        uint32_t count = 0, noPixels = 0;
+        uint32_t used = 0;  // bytes of the pixel area handed out this frame
+        if (inLevel) {
+            auto *records = (TextView *) ((uint8_t *) &h + c_textViewsOffset);
+            for (TextViewDraw &draw : g_textDraws) {
+                TextView r = draw.record;
+                if (!(r.flags & TF_NoPixels)) {
+                    auto it = g_textCopies.find(draw.view);
+                    size_t bytes = it != g_textCopies.end() ? it->second.pixels.size() : 0;
+                    if (bytes == 0 || used + bytes > c_textPixelsSize) {
+                        r.flags |= TF_NoPixels;
+                        r.version = 0;
+                    } else {
+                        r.pixelOffset = c_textPixelsOffset + used;
+                        memcpy((uint8_t *) &h + r.pixelOffset, it->second.pixels.data(), bytes);
+                        used += (uint32_t) ((bytes + 15) & ~(size_t) 15);
+                    }
+                }
+                if (r.flags & TF_NoPixels) noPixels++;
+                records[count++] = r;
+            }
+        }
+        h.textViewsCount = count;
+        h.textViewsDropped = g_textViewsDropped;
+        h.textViewsNoPixels = noPixels;
+        // v55: the mini map, after the text views
+        h.miniMapWidth = h.miniMapHeight = 0;
+        h.miniMapPixelOffset = h.miniMapVersion = 0;
+        h.miniMapSourceBits = g_miniMap.sourceBits;
+        size_t mapBytes = g_miniMap.pixels.size();
+        if (!inLevel) {
+            g_miniMap = MiniMapCopy{};  // a new level paints its own
+        } else if (mapBytes && used + mapBytes <= c_textPixelsSize) {
+            h.miniMapPixelOffset = c_textPixelsOffset + used;
+            memcpy((uint8_t *) &h + h.miniMapPixelOffset, g_miniMap.pixels.data(), mapBytes);
+            used += (uint32_t) ((mapBytes + 15) & ~(size_t) 15);
+            h.miniMapWidth = g_miniMap.width;
+            h.miniMapHeight = g_miniMap.height;
+            h.miniMapVersion = g_miniMap.version;
+        }
+        g_textDraws.clear();
+        g_textViewsDropped = 0;
+    }
+
+    void writePanel(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        uint32_t count = inLevel ? g_panelCount : 0;
+        uint32_t names = inLevel ? g_panelNamesCount : 0;
+        if (count) memcpy((uint8_t *) &h + c_panelOffset, g_panel, count * sizeof(PanelPicture));
+        if (names) memcpy((uint8_t *) &h + c_panelNamesOffset, g_panelNames, names * c_panelNameSize);
+        h.panelCount = count;
+        h.panelDropped = g_panelDropped;
+        h.panelNamesCount = names;
+        h.panelUnnamed = g_panelUnnamed;
+        h.panelNamesFull = g_panelNamesFull;
+        g_panelCount = 0;
+        g_panelDropped = 0;
+        g_panelUnnamed = 0;
+        g_panelNamesFull = 0;
+        g_panelNamesCount = 0;
     }
 
     void writeHandIcons(patch::unity_bridge::Header &h, bool inLevel) {
@@ -1524,10 +1943,16 @@ namespace {
 }
 
 void patch::unity_bridge::write_frame() {
-    if (!*o_unityBridge || g_failed) return;
-    if (!g_header && !open()) {
-        g_failed = true;
-        return;
+    if (!*o_unityBridge) return;
+    if (!g_header) {
+        // v54: a failed open is tried again every 3 s instead of never. It fails e.g. when Unity still holds an
+        // older, smaller block of the same name (bridge v53 and older: 8 MB): Windows hands that one back
+        if (g_retryAt && (int32_t) (GetTickCount() - g_retryAt) < 0) return;
+        if (!open()) {
+            g_retryAt = GetTickCount() + 3000;
+            if (!g_retryAt) g_retryAt = 1;
+            return;
+        }
     }
     Header &h = *g_header;
     uint32_t seq = h.sequence.load(std::memory_order_relaxed);
@@ -1581,6 +2006,9 @@ void patch::unity_bridge::write_frame() {
     writeEffects(h, worldShown);
     writeMoodIcons(h, inLevel);
     writeHandIcons(h, inLevel);
+    writePanelShapes(h, inLevel);  // v56: before writePanel, which empties the picture names the shapes use
+    writePanel(h, inLevel);
+    writeTextViews(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
     h.ambient[1] = dk2::g_vec_760A98.y;
     h.ambient[2] = dk2::g_vec_760A98.z;
@@ -1660,12 +2088,16 @@ void patch::unity_bridge::init() {
         patch::log::dbg("unity-bridge: watching DK2's world tooltip box");
     hookMoodIcons();
     hookHandIcons();
+    if (hookPaintSurfSlot()) patch::log::dbg("unity-bridge: copying the mini map (v55)");
+    hookShapes();
 }
 
-void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y) {
-    if (!g_header || !playerInterface) return;
+void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y, int layer) {
+    if (!g_header || !playerInterface || !view) return;
     auto *player = (dk2::CDefaultPlayerInterface *) playerInterface;
-    if (view != &player->_tooltip || !isWorldTooltip(playerInterface)) return;
+    bool worldTooltip = view == &player->_tooltip && isWorldTooltip(playerInterface);
+    recordTextView(playerInterface, (dk2::RtGuiView *) view, x, y, layer, worldTooltip);  // v54
+    if (!worldTooltip) return;
     uint32_t length = 0;
     while (length < c_maxTooltipText && dk2::g_wchar_buf[length] != 0) ++length;
     memcpy(g_tooltipText, dk2::g_wchar_buf, length * sizeof(uint16_t));
