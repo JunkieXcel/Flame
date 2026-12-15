@@ -234,6 +234,14 @@ namespace {
         const uint32_t *grid = dk2::CBridge_instance.dword_arr_x4_objStart;
         auto *gridWords = (const uint16_t *) grid[1];
         if (gridWords && ((int) grid[2] != w || (int) grid[3] != h)) gridWords = nullptr;
+        // v58: the drag fill. The tile mesh builder CBridge::sub_43E860 (0x43FC5F..0x43FCD1, read 2026-12-15) also
+        // draws a tile as tagged while it is inside the CBridge +0x10 rectangle (the drag / hand selection box) and
+        // either the terrain it is drawn as has flag 0x8, or its grid word has bit 0x8000 (not decoded) and its owner
+        // is not the local player (CWorld::getMEPlayerTagId). Room tiles never get here (sub_43E320 sends terrains
+        // with flag 0x10 to sub_443610). Same look as the dig tag; sent as its own bit so Unity can tell them apart
+        const int32_t *dragRect = (const int32_t *) ((const uint8_t *) &dk2::CBridge_instance + 0x10);
+        int dragX1 = dragRect[0], dragY1 = dragRect[1], dragX2 = dragRect[2], dragY2 = dragRect[3];
+        uint16_t localPlayer = world->v_getMEPlayerTagId();
 
         g_tiles.resize((size_t) w * h);
         for (int i = 0; i < w * h; ++i) {
@@ -246,6 +254,15 @@ namespace {
             t.wallPanels = wallPanels(e, i % w, i / w);
             if (gridWords && (gridWords[i] & 0x2000) != 0) t.wallPanels |= WP_DigTagged;
             t.drawnTerrain = drawnTerrain(e, i % w, i / w, fogTerrain, scanTerrain, cameraReveals);
+            int x = i % w, y = i / w;
+            if (x >= dragX1 && x < dragX2 && y >= dragY1 && y < dragY2) {
+                dk2::MyTerrainDataObj *drawn = dk2::g_MyTerrainDataObj_arr[t.drawnTerrain];
+                if (drawn && (drawn->_flags & 0x10) == 0) {
+                    bool lit = (drawn->_flags & 0x8) != 0;
+                    if (!lit && gridWords && (gridWords[i] & 0x8000) != 0 && t.owner != localPlayer) lit = true;
+                    if (lit) t.wallPanels |= WP_DragTagged;
+                }
+            }
             // CBridge::fun_43C310 (0x43CB44) skips sub_441CD0, the tile light, for a tile that is neither seen, revealed
             // nor shown by the camera and has no +0xB bit 0x40 - exactly the tiles drawn as "Fog Of War"
             if (fogTerrain >= 0 && t.drawnTerrain == fogTerrain && t.terrain != fogTerrain) t.light = 0;
