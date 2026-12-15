@@ -66,7 +66,9 @@ namespace patch::unity_bridge {
     // v56 (2026-12-15): the panel's shapes (CEngine2DMeshSurface_create: the mini map's level picture, its camera
     // outline, button rectangles): PanelShape table at c_panelShapesOffset, Header 532 -> 544 bytes; gui\map\map
     // is now sent as an ordinary picture (it is the mini map's frame), PK_MiniMap only on shapes
-    constexpr uint32_t c_version = 56;
+    // v57 (2026-12-15): Object::pad -> Object::modelList (which model list artSlot counts in, + DK2's show bit), for
+    // the campaign map table's lands, multiplayer maps and arrows (Research\Front-End-3D.md); size unchanged
+    constexpr uint32_t c_version = 57;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -645,6 +647,17 @@ namespace patch::unity_bridge {
         uint8_t pad[7];
     };
 
+    // v57: where an object's model comes from (Object::modelList, low 7 bits). The front end gives its map table
+    // objects models that are not their object type's: CRenderInfo +0x28 pWorldEntry points into one of these lists
+    // of 27-byte CWorldEntry records (read 2026-12-15, Research\Front-End-3D.md)
+    enum ModelList : uint8_t {
+        ML_ObjectType = 0,  // the object type's own 8 models (artSlot 0..7, or 255 = none / unknown list)
+        ML_CampaignMap = 1,  // CWorld +0x9F24, 30: 3dmap_level1..21 (with 6a/b, 11a/b/c, 15a/b), Secret_Level1..5
+        ML_MultiplayerMap = 2,  // CWorld +0xA26A, 7: MPD_map1..7
+        ML_MapArrows = 3,  // CFrontEndComponent +0x5CF2, 24: g_map3dLevelName order, 3dmaplevel1_arrows ..
+        ML_Shown = 0x80,  // flag: DK2 draws it (CRenderInfo +0xAF bit 0)
+    };
+
     // one CObject from the game's thing table (sceneObjects / sceneObjectsPresent). Read 2026-11-03, units assumed
     struct Object {
         int32_t pos[3];  // CThing::f16_pos, assumed 1/4096 of a tile with up = +z like a CLight's position
@@ -660,7 +673,10 @@ namespace patch::unity_bridge {
         // (0xFFFF = bigger), only small values seen
         uint16_t mapWhoType;
         uint8_t hoverTint;  // v50: HoverTint
-        uint8_t pad;
+        // v57: low 7 bits = ModelList, the list artSlot counts in; bit 7 (ML_Shown) = CRenderInfo +0xAF bit 0, set =
+        // drawn (the constructor 0x4B36EC sets it; createMesh 0x59B919 / createMeshAt 0x59B102 / createMesh2 0x59D288
+        // skip a thing without it). The front end hides map lands and arrows by clearing it (sub_5395A0)
+        uint8_t modelList;
         int16_t floorHeight;  // CThing::f22_floorHeight
         // v34: CRenderInfo +0x34, 0..4096: which picture of a several-picture material DK2 draws, picture =
         // floor(count x pictureCounter / 4096) clamped (MyScaledSurface::sub_581B80, via createCEngineAnimMesh; read
@@ -676,6 +692,7 @@ namespace patch::unity_bridge {
         // 3 = f51 (art 0, the usual mesh), 4..7 = f6C[0..3] (art 5..8); 0 = f0 (art use not read); 255 = none / not one
         // of them. E.g. the Prison Door: state 44 opens it with art 0 'dooropen', state 45 closes it with art 5
         // 'doorclose' (CObject::state44_4A3640 / state45_4A36D0, read 2026-11-21, Research/Rooms.md)
+        // v57: with modelList other than ML_ObjectType, the model's number in that list instead (0-based)
         uint8_t artSlot;
         // v19: CRenderInfo::lastFrame (+0x90), the animation phase at the previous game tick (1/4096 of the whole
         // animation, like currentFrame)
@@ -1204,6 +1221,7 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Object, currentFrame) == 28);
     static_assert(offsetof(Object, mapWhoType) == 32);
     static_assert(offsetof(Object, hoverTint) == 34);
+    static_assert(offsetof(Object, modelList) == 35);
     static_assert(offsetof(Object, floorHeight) == 36);
     static_assert(offsetof(Object, pictureCounter) == 38);
     static_assert(offsetof(Object, goldHeld) == 40);

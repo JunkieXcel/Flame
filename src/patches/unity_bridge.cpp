@@ -507,6 +507,35 @@ namespace {
         return (uint8_t) (diff / 27);
     }
 
+    // v57: the front end's map table objects draw models from lists outside their object type (read 2026-12-15,
+    // Research\Front-End-3D.md): HeroGateFrontEnd_cpp_4DEF30 / CFrontEndComponent::sub_5357F0 point CRenderInfo +0x28
+    // into one of these. Returns the list (ModelList) and the model's number in it, or false if none matches
+    struct ModelListPlace {
+        uintptr_t first;  // the list's first 27-byte CWorldEntry record
+        uint32_t count;
+        uint8_t list;
+    };
+    bool objectOtherModel(const dk2::CObject *o, uint8_t &list, uint8_t &index) {
+        const uintptr_t entry = (uintptr_t) o->renderInfo.pWorldEntry;
+        if (!entry) return false;
+        const uintptr_t world = (uintptr_t) dk2::g_CWorld_ptr;
+        const uintptr_t frontEnd = (uintptr_t) &dk2::CFrontEndComponent_instance;
+        const ModelListPlace places[] = {
+            {world ? world + 0x9F24 : 0, 30, patch::unity_bridge::ML_CampaignMap},  // CWorld::fun_4DFAA0
+            {world ? world + 0xA26A : 0, 7, patch::unity_bridge::ML_MultiplayerMap},  // same
+            {frontEnd + 0x5CF2, 24, patch::unity_bridge::ML_MapArrows},  // CFrontEndComponent::sub_535950
+        };
+        for (const ModelListPlace &p : places) {
+            if (!p.first || entry < p.first) continue;
+            uintptr_t diff = entry - p.first;
+            if (diff % 27 != 0 || diff / 27 >= p.count) continue;
+            list = p.list;
+            index = (uint8_t) (diff / 27);
+            return true;
+        }
+        return false;
+    }
+
     // copies every object in the game's thing table. called between the odd and even sequence, like the camera
     void writeObjects(patch::unity_bridge::Header &h, bool inLevel) {
         using namespace patch::unity_bridge;
@@ -545,7 +574,7 @@ namespace {
             r.stateId = o->stateId;
             r.currentFrame = o->renderInfo.currentFrame;
             r.mapWhoType = (uint16_t) (o->f12_mapWhoType > 0xFFFF ? 0xFFFF : o->f12_mapWhoType);
-            r.pad = 0;
+            r.modelList = ML_ObjectType;
             r.floorHeight = o->f22_floorHeight;
             r.pictureCounter = pictureCounterOf(o->renderInfo);
             r.goldHeld = (o->typeId >= 1 && o->typeId <= 3) ? o->unionData.l40_gold.goldHeld : 0;
@@ -554,6 +583,13 @@ namespace {
             r.baseColour[2] = (uint8_t) o->renderInfo.z4A;
             r.hoverTint = thingHoverTint(o, o->renderInfo, r.baseColour);  // after baseColour: may set it
             r.artSlot = objectArtSlot(o);
+            // v57: only when the type's own models don't match, so ordinary objects are sent exactly as before
+            uint8_t list, index;
+            if (r.artSlot == 255 && objectOtherModel(o, list, index)) {
+                r.modelList = list;
+                r.artSlot = index;
+            }
+            if (o->renderInfo._flags2 & 1) r.modelList |= ML_Shown;
             r.lastFrame = o->renderInfo.lastFrame;
             r.lastPos[0] = o->lastPosition.x;
             r.lastPos[1] = o->lastPosition.y;
