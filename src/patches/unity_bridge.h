@@ -68,7 +68,9 @@ namespace patch::unity_bridge {
     // is now sent as an ordinary picture (it is the mini map's frame), PK_MiniMap only on shapes
     // v57 (2026-12-15): Object::pad -> Object::modelList (which model list artSlot counts in, + DK2's show bit), for
     // the campaign map table's lands, multiplayer maps and arrows (Research\Front-End-3D.md); size unchanged
-    constexpr uint32_t c_version = 57;
+    // v58 (2026-12-15): the drag fill (tiles DK2 lights like the dig tag while they are inside the drag / hand
+    // selection rectangle) as bit WP_DragTagged of Tile::wallPanels; same sizes (Research\Dig-Tag.md)
+    constexpr uint32_t c_version = 58;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -632,6 +634,10 @@ namespace patch::unity_bridge {
         // grid, set / cleared by sub_443540 from the local player's dig jobs, read by the tile mesh builder
         // CBridge::sub_43E860 (0x43E923, 0x43FC5F). Any tile, not only room tiles (Research\Dig-Tag.md)
         WP_DigTagged = 0x80,
+        // v58: not a wall panel either. The tile is drawn as tagged because it is inside the drag rectangle
+        // (CBridge +0x10) right now: sub_43E860 0x43FC6A..0x43FCD1, terrain drawn has flag 0x8, or grid word bit
+        // 0x8000 and an owner other than the local player. Gone when the drag ends
+        WP_DragTagged = 0x40,
     };
 
     // How the 3D engine bends a tile (read 2026-11-02). Every static mesh vertex goes through
