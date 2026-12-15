@@ -63,7 +63,10 @@ namespace patch::unity_bridge {
     // c_textViewsOffset + their pixels at c_textPixelsOffset; mapping 8 -> 16 MB, Header 500 -> 512 bytes
     // v55 (2026-12-14): the mini map's picture (Header::miniMap*), pixels in the text pixel area after the text views;
     // Header 512 -> 532 bytes
-    constexpr uint32_t c_version = 55;
+    // v56 (2026-12-15): the panel's shapes (CEngine2DMeshSurface_create: the mini map's level picture, its camera
+    // outline, button rectangles): PanelShape table at c_panelShapesOffset, Header 532 -> 544 bytes; gui\map\map
+    // is now sent as an ordinary picture (it is the mini map's frame), PK_MiniMap only on shapes
+    constexpr uint32_t c_version = 56;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -94,6 +97,11 @@ namespace patch::unity_bridge {
     // v54: TextView[textViewsCount], after the panel names (they end at 2 MB + 480 KB)
     constexpr uint32_t c_textViewsOffset = 2 * 1024 * 1024 + 480 * 1024;
     constexpr uint32_t c_maxTextViews = 64;  // text views drawn in one frame (~5 seen); more in Header::textViewsDropped
+    // v56: PanelShape[panelShapesCount], after the text views (they end before 2 MB + 485 KB)
+    constexpr uint32_t c_panelShapesOffset = 2 * 1024 * 1024 + 488 * 1024;
+    constexpr uint32_t c_maxPanelShapes = 64;  // shapes drawn in one frame (2-3 expected); more in panelShapesDropped
+    constexpr uint32_t c_maxShapeCorners = 8;  // the most any of the 3 callers makes (sub_41C660 / sub_41B180 / 41EF70)
+    constexpr uint32_t c_maxShapeTriangles = 8;
     // v54: the text views' pixels, each TextView::pixelOffset bytes from the block start, rows top to bottom, no gaps
     constexpr uint32_t c_textPixelsOffset = 8 * 1024 * 1024;
     constexpr uint32_t c_textPixelsSize = 8 * 1024 * 1024;
@@ -392,6 +400,11 @@ namespace patch::unity_bridge {
         uint32_t miniMapPixelOffset;  // bytes from the block start, inside c_textPixelsOffset .. + c_textPixelsSize
         uint32_t miniMapVersion;  // changes only when the pixels change (same counter as TextView::version)
         uint32_t miniMapSourceBits;  // bits per pixel of DK2's own picture (converted from), for checking
+        // v56: the panel's shapes DK2 drew since the previous frame was written: PanelShape records at
+        // c_panelShapesOffset in DK2's drawing order. 0 outside a level
+        uint32_t panelShapesCount;
+        uint32_t panelShapesDropped;  // shapes past c_maxPanelShapes (left out)
+        uint32_t panelShapesTooBig;  // shapes with more corners or triangles than a PanelShape holds (left out)
     };
 
     // HandIcon::kind: which picture
@@ -433,7 +446,8 @@ namespace patch::unity_bridge {
                                  // renders into a picture at run time (pixels not sent yet)
         PK_ToolTipPage = 2,  // "ToolTip Page<col>_<row>": a piece of the small label under the hand, text rendered at
                              // run time (pixels not sent yet)
-        PK_MiniMap = 3,  // gui\map\map: the mini map, painted at run time (pixels not sent yet)
+        PK_MiniMap = 3,  // v56: only on a PanelShape: its picture is the mini map's level picture (Header::miniMap*).
+                         // v52-v55 put it on the gui\map\map picture, which is really the mini map's frame
     };
 
     // PanelPicture::bridgeFlags
@@ -456,6 +470,31 @@ namespace patch::unity_bridge {
         uint16_t nameIndex;  // its picture's name at c_panelNamesOffset, 0xFFFF = none (not found, or table full)
         uint8_t bridgeFlags;  // PanelFlags
         uint8_t pad[3];
+    };
+
+    // PanelShape::site: which of DK2's 3 calls of CEngine2DMeshSurface_create drew it (Research\Panel.md "Step 3b")
+    enum PanelShapeSite : uint8_t {
+        PS_MiniMap = 0,  // 0x41CC15 in CDefaultPlayerInterface::sub_41C660: the level picture inside the map's frame
+        PS_CameraOutline = 1,  // 0x41C41F in sub_41B180: the camera's outline on the mini map (assumed)
+        PS_Rectangle = 2,  // 0x41F45F in CEngine2DMeshSurface_create2: a rectangle drawn by some panel buttons
+    };
+
+    // v56: one shape of the in-game panel DK2 drew this frame: a CEngine2DMeshSurface_create call. Triangles of
+    // corners, each corner a point in screen pixels and a place in the picture (0..1)
+    struct PanelShape {
+        uint32_t order;  // PanelPictures DK2 had drawn this frame before it: it goes between those and the next
+        float depth;  // the 5th argument (0.8 the map, 0.75 the outline; assumed depth, GUESS x 10 = layer)
+        float detail;  // the 8th argument (times the picture's level count picks a level; 0 seen)
+        int32_t arg9;  // the 9th argument, raw (0 seen)
+        uint8_t colour[4];  // the colour (Vec3f 0..1, DK2 multiplies by 255), R, G, B, then 255
+        uint16_t nameIndex;  // its picture's name at c_panelNamesOffset, 0xFFFF = none (not found, or table full)
+        uint8_t kind;  // PanelKind: PK_MiniMap = the mini map's level picture, else PK_Picture
+        uint8_t site;  // PanelShapeSite
+        uint8_t cornerCount;  // 1..c_maxShapeCorners
+        uint8_t triangleCount;  // 1..c_maxShapeTriangles
+        uint16_t pad;
+        float corners[c_maxShapeCorners][4];  // x, y (screen pixels), u, v
+        uint16_t triangles[c_maxShapeTriangles][3];  // corner numbers
     };
 
     // TextView::flags
@@ -991,7 +1030,20 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Header, miniMapPixelOffset) == 520);
     static_assert(offsetof(Header, miniMapVersion) == 524);
     static_assert(offsetof(Header, miniMapSourceBits) == 528);
-    static_assert(sizeof(Header) == 532);
+    static_assert(offsetof(Header, panelShapesCount) == 532);
+    static_assert(offsetof(Header, panelShapesDropped) == 536);
+    static_assert(offsetof(Header, panelShapesTooBig) == 540);
+    static_assert(sizeof(Header) == 544);
+    static_assert(offsetof(PanelShape, depth) == 4);
+    static_assert(offsetof(PanelShape, colour) == 16);
+    static_assert(offsetof(PanelShape, nameIndex) == 20);
+    static_assert(offsetof(PanelShape, kind) == 22);
+    static_assert(offsetof(PanelShape, site) == 23);
+    static_assert(offsetof(PanelShape, cornerCount) == 24);
+    static_assert(offsetof(PanelShape, triangleCount) == 25);
+    static_assert(offsetof(PanelShape, corners) == 28);
+    static_assert(offsetof(PanelShape, triangles) == 156);
+    static_assert(sizeof(PanelShape) == 204);
     static_assert(offsetof(TextView, pixelOffset) == 16);
     static_assert(offsetof(TextView, version) == 20);
     static_assert(offsetof(TextView, layer) == 24);
@@ -1194,7 +1246,8 @@ namespace patch::unity_bridge {
     static_assert(c_effectPicturesOffset + c_maxEffectPictures * c_effectPictureNameSize <= c_panelOffset);
     static_assert(c_panelOffset + c_maxPanelPictures * sizeof(PanelPicture) <= c_panelNamesOffset);
     static_assert(c_panelNamesOffset + c_maxPanelNames * c_panelNameSize <= c_textViewsOffset);
-    static_assert(c_textViewsOffset + c_maxTextViews * sizeof(TextView) <= c_creaturesOffset);
+    static_assert(c_textViewsOffset + c_maxTextViews * sizeof(TextView) <= c_panelShapesOffset);
+    static_assert(c_panelShapesOffset + c_maxPanelShapes * sizeof(PanelShape) <= c_creaturesOffset);
     static_assert(c_creaturesOffset + c_maxCreatures * sizeof(Creature) <= c_lightsOffset);
     static_assert(c_lightsOffset + c_maxLights * sizeof(Light) <= c_trapsOffset);
     static_assert(c_trapsOffset + c_maxTraps * sizeof(Trap) <= c_doorsOffset);

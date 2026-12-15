@@ -1550,7 +1550,7 @@ namespace {
         const char *name = g_panelNames[r.nameIndex];
         if (startsWith(name, "PointerInfo Page")) r.kind = PK_PointerInfoPage;
         else if (startsWith(name, "ToolTip Page")) r.kind = PK_ToolTipPage;
-        else if (_stricmp(name, "gui\\map\\map") == 0) r.kind = PK_MiniMap;
+        // v56: gui\map\map stays PK_Picture: it is the mini map's frame (the level picture is a PanelShape)
     }
 
     // __fastcall: ecx = the CBridge, edx unused, four arguments on the stack like the original's ret 0x10
@@ -1755,6 +1755,86 @@ namespace {
         return true;
     }
 
+    // v56: the panel's shapes (Research\Panel.md "Step 3b"). DK2 draws the mini map's level picture, its camera
+    // outline and some button rectangles with CEngine2DMeshSurface_create (0x5794B0, __cdecl, not through
+    // createMeshAt). Its 3 call sites are pointed at shapeHook<site>, which copies the shape and calls the original
+    const uintptr_t c_shapeCreateOriginal = 0x5794B0;
+    const uintptr_t c_shapeSites[3] = {0x41CC15, 0x41C41F, 0x41F45F};  // PanelShapeSite order
+    typedef int (__cdecl *ShapeCreateFn)(int nCorners, int nTriangles, const void *corners, const void *triangles,
+                                         float depth, int pictureId, const float *colour, float detail, int arg9);
+    patch::unity_bridge::PanelShape g_shapes[patch::unity_bridge::c_maxPanelShapes] = {};
+    uint32_t g_shapeCount = 0;  // since the last frame was written
+    uint32_t g_shapesDropped = 0;
+    uint32_t g_shapesTooBig = 0;
+
+    uint8_t colourByte(float c) {
+        float v = c * 255.0f + 0.5f;  // DK2's constructor multiplies by 255 (0x66FA4C)
+        return v <= 0.0f ? 0 : v >= 255.0f ? 255 : (uint8_t) v;
+    }
+
+    void recordShape(uint8_t site, int nCorners, int nTriangles, const void *corners, const void *triangles,
+                     float depth, int pictureId, const float *colour, float detail, int arg9) {
+        using namespace patch::unity_bridge;
+        if (!g_header || !corners || !triangles) return;
+        if (nCorners <= 0 || nTriangles <= 0 || nCorners > (int) c_maxShapeCorners ||
+            nTriangles > (int) c_maxShapeTriangles) {
+            g_shapesTooBig++;
+            return;
+        }
+        if (g_shapeCount >= c_maxPanelShapes) {
+            g_shapesDropped++;
+            return;
+        }
+        PanelShape &r = g_shapes[g_shapeCount++];
+        r = PanelShape{};
+        r.order = g_panelCount;
+        r.depth = depth;
+        r.detail = detail;
+        r.arg9 = arg9;
+        r.colour[3] = 255;
+        if (colour)
+            for (int c = 0; c < 3; ++c) r.colour[c] = colourByte(colour[c]);
+        r.site = site;
+        r.cornerCount = (uint8_t) nCorners;
+        r.triangleCount = (uint8_t) nTriangles;
+        memcpy(r.corners, corners, (size_t) nCorners * 16);  // 4 floats each, as the constructor 0x578A80 copies
+        memcpy(r.triangles, triangles, (size_t) nTriangles * 6);  // 3 uint16 each
+        r.kind = PK_Picture;
+        dk2::CDefaultPlayerInterface *player = dk2::CGameComponent_instance.gameSession.pPlayer;
+        if (player && pictureId == *(const int32_t *) ((const uint8_t *) player + c_miniMapIdOffset)) r.kind = PK_MiniMap;
+        r.nameIndex = pictureId >= 0 ? panelNameIndex((uint32_t) pictureId) : 0xFFFF;
+    }
+
+    template<uint8_t Site>
+    int __cdecl shapeHook(int nCorners, int nTriangles, const void *corners, const void *triangles, float depth,
+                          int pictureId, const float *colour, float detail, int arg9) {
+        recordShape(Site, nCorners, nTriangles, corners, triangles, depth, pictureId, colour, detail, arg9);
+        return ((ShapeCreateFn) c_shapeCreateOriginal)(nCorners, nTriangles, corners, triangles, depth, pictureId,
+                                                         colour, detail, arg9);
+    }
+
+    void hookShapes() {
+        using namespace patch::unity_bridge;
+        int hooked = 0;
+        hooked += redirectCall(c_shapeSites[PS_MiniMap], c_shapeCreateOriginal, (void *) &shapeHook<PS_MiniMap>);
+        hooked += redirectCall(c_shapeSites[PS_CameraOutline], c_shapeCreateOriginal,
+                               (void *) &shapeHook<PS_CameraOutline>);
+        hooked += redirectCall(c_shapeSites[PS_Rectangle], c_shapeCreateOriginal, (void *) &shapeHook<PS_Rectangle>);
+        patch::log::dbg("unity-bridge: copying the panel's shapes (v56), %d of 3 calls", hooked);
+    }
+
+    void writePanelShapes(patch::unity_bridge::Header &h, bool inLevel) {
+        using namespace patch::unity_bridge;
+        uint32_t count = inLevel ? g_shapeCount : 0;
+        if (count) memcpy((uint8_t *) &h + c_panelShapesOffset, g_shapes, count * sizeof(PanelShape));
+        h.panelShapesCount = count;
+        h.panelShapesDropped = g_shapesDropped;
+        h.panelShapesTooBig = g_shapesTooBig;
+        g_shapeCount = 0;
+        g_shapesDropped = 0;
+        g_shapesTooBig = 0;
+    }
+
     void writeTextViews(patch::unity_bridge::Header &h, bool inLevel) {
         using namespace patch::unity_bridge;
         uint32_t count = 0, noPixels = 0;
@@ -1926,6 +2006,7 @@ void patch::unity_bridge::write_frame() {
     writeEffects(h, worldShown);
     writeMoodIcons(h, inLevel);
     writeHandIcons(h, inLevel);
+    writePanelShapes(h, inLevel);  // v56: before writePanel, which empties the picture names the shapes use
     writePanel(h, inLevel);
     writeTextViews(h, inLevel);
     h.ambient[0] = dk2::g_vec_760A98.x;
@@ -2008,6 +2089,7 @@ void patch::unity_bridge::init() {
     hookMoodIcons();
     hookHandIcons();
     if (hookPaintSurfSlot()) patch::log::dbg("unity-bridge: copying the mini map (v55)");
+    hookShapes();
 }
 
 void patch::unity_bridge::onViewDrawn(void *playerInterface, void *view, int x, int y, int layer) {
