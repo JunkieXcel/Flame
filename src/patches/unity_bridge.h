@@ -70,7 +70,9 @@ namespace patch::unity_bridge {
     // the campaign map table's lands, multiplayer maps and arrows (Research\Front-End-3D.md); size unchanged
     // v58 (2026-12-15): the drag fill (tiles DK2 lights like the dig tag while they are inside the drag / hand
     // selection rectangle) as bit WP_DragTagged of Tile::wallPanels; same sizes (Research\Dig-Tag.md)
-    constexpr uint32_t c_version = 58;
+    // v59 (2026-12-16): each effect's animation phase (Effect::currentFrame / lastFrame, ri +0x94 / +0x90) for pieces
+    // drawn as animated models (the main menu's sun beams, Research\Front-End-3D.md); Effect 60 -> 64 bytes
+    constexpr uint32_t c_version = 59;
 
     // fixed places in the block after the header
     constexpr uint32_t c_handIconsOffset = 1024;  // v41: HandIcon[handIconsCount], in the gap before the tooltip text
@@ -756,6 +758,12 @@ namespace patch::unity_bridge {
         // least significant digit first, start (n / 2) x width then - width each); _endy 0. CRenderInfo_createCEngineSprite
         // reads them x (-1/1024) (Research\Mana-Numbers.md). 0 for everything else seen
         int16_t endOffset[2];
+        // v59: ri +0x94 / +0x90 (CRenderInfo currentFrame / lastFrame), the animation phase, 0..4096 = the whole
+        // animation, of a piece drawn as an animated model (art type 6, createCEngineAnimMesh 0x59C880), e.g. the
+        // main menu's sun beams (565 `3dfe_beams`, +41 per tick, Research\Front-End-3D.md). 16 bits so the record
+        // stays 64 bytes (4096 records fill the table exactly); clamped to 0..65535
+        uint16_t currentFrame;
+        uint16_t lastFrame;
     };
 
     // v20: one CRoom from the game's thing table. Tile::room is its tagId (MyMapElement::getRoom, 0x4559B0, is
@@ -1099,7 +1107,9 @@ namespace patch::unity_bridge {
     static_assert(offsetof(Effect, angle) == 46);
     static_assert(offsetof(Effect, entrySize) == 48);
     static_assert(offsetof(Effect, endOffset) == 56);
-    static_assert(sizeof(Effect) == 60);
+    static_assert(offsetof(Effect, currentFrame) == 60);
+    static_assert(offsetof(Effect, lastFrame) == 62);
+    static_assert(sizeof(Effect) == 64);
     static_assert(sizeof(Header) <= c_handIconsOffset);
     static_assert(offsetof(HandIcon, widthScale) == 8);
     static_assert(offsetof(HandIcon, pictureHandle) == 16);
