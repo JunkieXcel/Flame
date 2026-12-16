@@ -1417,6 +1417,10 @@ namespace {
             static_assert(offsetof(dk2::CBridgeThing, renderInfo) + offsetof(dk2::CRenderInfo, _endy) == 0x7F);
             e.endOffset[0] = ri._endx;
             e.endOffset[1] = ri._endy;
+            // v59: the animation phase of a piece drawn as an animated model (Research\Front-End-3D.md)
+            auto frame16 = [](int32_t v) { return (uint16_t) (v < 0 ? 0 : v > 0xFFFF ? 0xFFFF : v); };
+            e.currentFrame = frame16(ri.currentFrame);
+            e.lastFrame = frame16(ri.lastFrame);
             e.pictureIndex = 255;
             e.pictureHandle = entryHandle((const uint8_t *) ri.pWorldEntry);
             if (e.pictureHandle == 0xFFFFFFFFu) continue;
